@@ -13,6 +13,57 @@ import {
 } from './rbac';
 import type { ApprovedRole, UserProfile, UserRole } from '../types';
 
+export type PublicRouteKey = 'customer_registration' | 'order_tracking' | 'about' | 'support';
+
+export const FOOTER_CUSTOMER_SERVICE_ROUTES = {
+  customerDashboard: '/customer/dashboard',
+  networkTree: '/networker/dashboard',
+  customerRegistration: '/register',
+  orderTracking: '/order-tracking',
+  about: '/about',
+  support: '/support'
+} as const;
+
+export function getPublicRouteFromPathname(pathname: string): PublicRouteKey | null {
+  if (!pathname) return null;
+  const cleanPath = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+
+  if (cleanPath === '/register' || cleanPath.startsWith('/register/')) {
+    return 'customer_registration';
+  }
+  if (cleanPath === '/order-tracking' || cleanPath === '/track-order') {
+    return 'order_tracking';
+  }
+  if (cleanPath === '/about' || cleanPath === '/about-apon-bazar') {
+    return 'about';
+  }
+  if (cleanPath === '/support' || cleanPath === '/help' || cleanPath === '/help-support') {
+    return 'support';
+  }
+  return null;
+}
+
+export function isCustomerDashboardPathname(pathname: string): boolean {
+  if (!pathname) return false;
+  const cleanPath = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  return (
+    cleanPath === '/customer' ||
+    cleanPath === '/customer/dashboard' ||
+    cleanPath === '/account' ||
+    cleanPath === '/account/dashboard'
+  );
+}
+
+export function navigateToAppRoute(to: string): void {
+  if (typeof window === 'undefined') return;
+  const target = to || '/';
+  if (window.location.pathname + window.location.search !== target) {
+    window.history.pushState({}, '', target);
+  }
+  window.dispatchEvent(new Event('popstate'));
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 /**
  * Resolves a browser URL pathname cleanly to one of the 12 approved roles, or null when on storefront/home/unknown path.
  */

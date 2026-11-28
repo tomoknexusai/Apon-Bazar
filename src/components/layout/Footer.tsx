@@ -7,12 +7,14 @@ import React, { useState } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
 import { generateRobotsTxt, generateSitemapXml } from '../../lib/seo';
+import { FOOTER_CUSTOMER_SERVICE_ROUTES } from '../../lib/routing';
+import { AppLink } from '../common/AppLink';
 import { BrandLogo } from '../common/BrandLogo';
 import { ShieldCheck, Database, Globe, FileText, Code2, X, Phone, Mail, MapPin, HelpCircle, FileCheck, Lock, Info, CheckCircle2 } from 'lucide-react';
 
 export const Footer: React.FC = () => {
   const { language } = useLanguage();
-  const { systemSettings, setActiveRole } = useAuth();
+  const { systemSettings } = useAuth();
 
   const [modalTitle, setModalTitle] = useState('');
   const [modalContent, setModalContent] = useState<React.ReactNode>(null);
@@ -30,27 +32,6 @@ export const Footer: React.FC = () => {
 
   const openSitemap = () => {
     openInfoModal('sitemap.xml', <pre className="bg-black/50 p-4 rounded-xl border border-neutral-800 overflow-x-auto text-[11px] text-emerald-300 font-mono">{generateSitemapXml()}</pre>);
-  };
-
-  const openAbout = () => {
-    openInfoModal(
-      language === 'bn' ? 'আপন বাজার (Apon Bazar) পরিচিতি' : 'About Apon Bazar',
-      <div className="space-y-3 text-xs leading-relaxed text-neutral-300">
-        <p>
-          <strong className="text-white">আপন বাজার (Apon Bazar)</strong> হলো বাংলাদেশের একটি অত্যাধুনিক, সম্পূর্ণ বিশ্বস্ত ই-কমার্স ও ডিজিটাল নেটওয়ার্ক প্ল্যাটফর্ম। আমাদের মূল লক্ষ্য সারাদেশে গুণগত মানের পণ্য ও খাঁটি খাবার ঘরে ঘরে দ্রুত পৌঁছে দেওয়া।
-        </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
-          <div className="p-2.5 bg-neutral-800/80 rounded-xl border border-neutral-700">
-            <h5 className="font-bold text-emerald-400">১০০% খাঁটি ও গুণগত মান</h5>
-            <p className="text-[11px] text-neutral-400 mt-0.5">ন্যায্য মূল্যে নির্ভরযোগ্য উৎপাদক ও ডিলার থেকে সংগৃহীত।</p>
-          </div>
-          <div className="p-2.5 bg-neutral-800/80 rounded-xl border border-neutral-700">
-            <h5 className="font-bold text-emerald-400">স্মার্ট ডেলিভারি নেটওয়ার্ক</h5>
-            <p className="text-[11px] text-neutral-400 mt-0.5">লোকাল ডিলার হাব থেকে কাস্টমার অ্যাড্রেস পর্যন্ত দ্রুততম সরবরাহ।</p>
-          </div>
-        </div>
-      </div>
-    );
   };
 
   const companyEn = (systemSettings?.companyName || 'APON BAZAR').trim();
@@ -243,34 +224,52 @@ export const Footer: React.FC = () => {
             </h4>
             <ul className="space-y-1.5 text-[11px]">
               <li>
-                <button type="button" onClick={() => setActiveRole('customer')} className="hover:text-emerald-600 transition-colors">
+                <AppLink
+                  to={FOOTER_CUSTOMER_SERVICE_ROUTES.customerDashboard}
+                  className="hover:text-emerald-600 transition-colors inline-block"
+                >
                   কাস্টমার ড্যাশবোর্ড (Customer Dashboard)
-                </button>
+                </AppLink>
               </li>
               <li>
-                <button type="button" onClick={() => setActiveRole('networker')} className="hover:text-emerald-600 transition-colors cursor-pointer">
+                <AppLink
+                  to={FOOTER_CUSTOMER_SERVICE_ROUTES.networkTree}
+                  className="hover:text-emerald-600 transition-colors inline-block"
+                >
                   বাইনারি নেটওয়ার্ক ট্রি (Network Tree)
-                </button>
+                </AppLink>
               </li>
               <li>
-                <button type="button" onClick={() => { window.dispatchEvent(new CustomEvent('open-customer-reg-modal')); }} className="hover:text-emerald-600 transition-colors">
+                <AppLink
+                  to={FOOTER_CUSTOMER_SERVICE_ROUTES.customerRegistration}
+                  className="hover:text-emerald-600 transition-colors inline-block"
+                >
                   কাস্টমার নিবন্ধন (Customer Registration)
-                </button>
+                </AppLink>
               </li>
               <li>
-                <button type="button" onClick={() => { window.dispatchEvent(new CustomEvent('open-order-tracker')); }} className="hover:text-emerald-600 transition-colors">
+                <AppLink
+                  to={FOOTER_CUSTOMER_SERVICE_ROUTES.orderTracking}
+                  className="hover:text-emerald-600 transition-colors inline-block"
+                >
                   অর্ডার ট্র্যাকিং (Order Tracking)
-                </button>
+                </AppLink>
               </li>
               <li>
-                <button type="button" onClick={openAbout} className="hover:text-emerald-600 transition-colors">
+                <AppLink
+                  to={FOOTER_CUSTOMER_SERVICE_ROUTES.about}
+                  className="hover:text-emerald-600 transition-colors inline-block"
+                >
                   আপন বাজার সম্পর্কে (About Apon Bazar)
-                </button>
+                </AppLink>
               </li>
               <li>
-                <button type="button" onClick={openContact} className="hover:text-emerald-600 transition-colors">
+                <AppLink
+                  to={FOOTER_CUSTOMER_SERVICE_ROUTES.support}
+                  className="hover:text-emerald-600 transition-colors inline-block"
+                >
                   সাহায্য ও সাপোর্ট (Help / Support)
-                </button>
+                </AppLink>
               </li>
             </ul>
           </div>

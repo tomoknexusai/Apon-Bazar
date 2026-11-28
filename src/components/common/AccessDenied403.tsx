@@ -159,11 +159,15 @@ export const AccessDenied403: React.FC<AccessDenied403Props> = ({
               whileTap={{ scale: 0.98 }}
               type="button"
               id="unauthorized-login-redirect-btn"
-              onClick={handleGoToStorefront}
+              onClick={() => {
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('open-login-modal'));
+                }
+              }}
               className="w-full sm:w-auto px-6 py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-xs sm:text-sm rounded-2xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <LogIn className="w-4 h-4" />
-              <span>{language === 'bn' ? 'হোমপেজ ও লগইন' : 'Go to Home / Login'}</span>
+              <span>{language === 'bn' ? 'লগইন করুন (Sign In)' : 'Sign In'}</span>
             </motion.button>
           )}
 

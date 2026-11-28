@@ -28,7 +28,12 @@ import {
   resolveUserHighestRole,
   isImmutableSuperAdmin
 } from './lib/rbac';
-import { getRoleFromPathname, isStorefrontActiveView } from './lib/routing';
+import {
+  getRoleFromPathname,
+  getPublicRouteFromPathname,
+  isCustomerDashboardPathname,
+  isStorefrontActiveView
+} from './lib/routing';
 import { UserRole } from './types';
 import { GlobalErrorBoundary } from './components/common/GlobalErrorBoundary';
 
@@ -44,6 +49,11 @@ import { OperationsPartnerDashboard } from './components/dashboards/OperationsPa
 import { DeliveryRiderDashboard } from './components/dashboards/DeliveryRiderDashboard';
 import { ECommerceStorefront } from './components/shop/ECommerceStorefront';
 import { ForcePasswordChangeModal } from './components/auth/ForcePasswordChangeModal';
+import { CustomerAuthRequiredPage } from './components/pages/CustomerAuthRequiredPage';
+import { CustomerRegistrationPage } from './components/pages/CustomerRegistrationPage';
+import { OrderTrackingPage } from './components/pages/OrderTrackingPage';
+import { AboutAponBazarPage } from './components/pages/AboutAponBazarPage';
+import { HelpSupportPage } from './components/pages/HelpSupportPage';
 
 import { X, Info, CheckCircle2, AlertTriangle, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -142,11 +152,23 @@ const ToastContainer: React.FC = () => {
 const MainContent: React.FC = () => {
   const { currentUser, activeRole, setActiveRole, isLoggedIn, systemSettings, impersonatedUser, exitImpersonation } = useAuth();
   const [urlAttemptedRole, setUrlAttemptedRole] = useState<UserRole | null>(null);
+  const [currentPathname, setCurrentPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
 
   // Sync and monitor URL parameters/hash/pathname for direct URL access attempts
   useEffect(() => {
     const handleUrlCheck = () => {
-      const cleanPath = typeof window !== 'undefined' ? window.location.pathname.toLowerCase().replace(/\/+$/, '') : '';
+      const rawPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+      setCurrentPathname(rawPath);
+      const cleanPath = rawPath.toLowerCase().replace(/\/+$/, '') || '/';
+
+      // Public / Customer Service routes (/register, /order-tracking, /about, /support)
+      const publicRoute = getPublicRouteFromPathname(cleanPath);
+      if (publicRoute) {
+        setUrlAttemptedRole(null);
+        return;
+      }
 
       // Generic /dashboard path: Route user strictly based on priority role
       if (cleanPath === '/dashboard') {
@@ -155,6 +177,7 @@ const MainContent: React.FC = () => {
           const targetPath = getDashboardPathForRole(priorityRole);
           if (typeof window !== 'undefined') {
             window.history.replaceState({}, document.title, targetPath);
+            setCurrentPathname(targetPath);
           }
           if (activeRole !== priorityRole) {
             setActiveRole(priorityRole);
@@ -260,11 +283,13 @@ const MainContent: React.FC = () => {
         )
       );
 
-      if (isManagingDirectorUser && normalizeUserRole(activeRole) === 'customer') {
+      if (isManagingDirectorUser && normalizeUserRole(activeRole) === 'customer' && pathRole !== 'customer') {
         setActiveRole('managing_director');
         setUrlAttemptedRole(null);
         if (typeof window !== 'undefined' && (!cleanPath || cleanPath === '/' || cleanPath === '/dashboard')) {
-          window.history.replaceState({}, document.title, getDashboardPathForRole('managing_director'));
+          const mdPath = getDashboardPathForRole('managing_director');
+          window.history.replaceState({}, document.title, mdPath);
+          setCurrentPathname(mdPath);
         }
         return;
       }
@@ -293,9 +318,28 @@ const MainContent: React.FC = () => {
     };
   }, [currentUser?.id, currentUser?.primaryRole, isLoggedIn, activeRole, setActiveRole]);
 
+  const activePublicRoute = getPublicRouteFromPathname(currentPathname);
+  const isExplicitCustomerRoute = isCustomerDashboardPathname(currentPathname);
+
   const renderDashboard = () => {
-    // If user is not logged in and attempts to access any protected role, show 403 or fallback to public storefront
+    if (activePublicRoute === 'customer_registration') {
+      return <CustomerRegistrationPage />;
+    }
+    if (activePublicRoute === 'order_tracking') {
+      return <OrderTrackingPage />;
+    }
+    if (activePublicRoute === 'about') {
+      return <AboutAponBazarPage />;
+    }
+    if (activePublicRoute === 'support') {
+      return <HelpSupportPage />;
+    }
+
+    // If user is not logged in and attempts to access Customer Dashboard or any protected role
     if (!isLoggedIn) {
+      if (isExplicitCustomerRoute) {
+        return <CustomerAuthRequiredPage />;
+      }
       if (urlAttemptedRole && urlAttemptedRole !== 'customer') {
         return (
           <AccessDenied403
@@ -315,6 +359,10 @@ const MainContent: React.FC = () => {
           onRedirectToAllowed={() => setUrlAttemptedRole(null)}
         />
       );
+    }
+
+    if (isExplicitCustomerRoute) {
+      return <CustomerDashboard />;
     }
 
     // RBAC Guard check for activeRole
@@ -365,9 +413,13 @@ const MainContent: React.FC = () => {
     return 'bg-[#F9FBF9] dark:bg-neutral-950';
   };
 
-  const pageKey = (urlAttemptedRole ? `403_${urlAttemptedRole}` : '') || (isLoggedIn ? `${activeRole}_user` : 'storefront_public');
+  const pageKey =
+    (activePublicRoute ? `public_${activePublicRoute}` : '') ||
+    (isExplicitCustomerRoute ? `customer_dash_${isLoggedIn}` : '') ||
+    (urlAttemptedRole ? `403_${urlAttemptedRole}` : '') ||
+    (isLoggedIn ? `${activeRole}_user` : 'storefront_public');
 
-  const isStorefront = isStorefrontActiveView(isLoggedIn, activeRole);
+  const isStorefront = !activePublicRoute && !isExplicitCustomerRoute && isStorefrontActiveView(isLoggedIn, activeRole);
 
   return (
     <div className={`min-h-screen flex flex-col ${getPageBackgroundStyle()} text-neutral-900 dark:text-neutral-100 transition-colors duration-200 relative overflow-x-clip`}>

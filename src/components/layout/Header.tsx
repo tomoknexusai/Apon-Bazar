@@ -108,9 +108,14 @@ export const Header: React.FC = () => {
       const customEvent = event as CustomEvent<{ role?: ApplicationRoleType | 'tracker' }>;
       handleOpenApplication(customEvent.detail?.role || 'delivery_rider');
     };
+    const handleOpenLoginModalEvent = () => {
+      setShowLoginModal(true);
+    };
     window.addEventListener('open-role-application', handleOpenRoleApplicationEvent);
+    window.addEventListener('open-login-modal', handleOpenLoginModalEvent);
     return () => {
       window.removeEventListener('open-role-application', handleOpenRoleApplicationEvent);
+      window.removeEventListener('open-login-modal', handleOpenLoginModalEvent);
     };
   }, []);
 
@@ -143,7 +148,7 @@ export const Header: React.FC = () => {
     }
   }, [isMobileSearchOpen]);
 
-  // Detect /register?ref=AB-... referral links and open shared CustomerRegistrationModal
+  // Detect ?ref=AB-... referral links on non-/register pages and open shared CustomerRegistrationModal
   useEffect(() => {
     const syncReferralUrl = () => {
       if (typeof window === 'undefined') return;
@@ -154,7 +159,7 @@ export const Header: React.FC = () => {
       const posParam = (params.get('pos') || params.get('leg') || '').trim().toLowerCase();
       const legVal = posParam === 'right' ? 'right' : posParam === 'left' ? 'left' : undefined;
 
-      if (pathname === '/register' || pathname.startsWith('/register/') || Boolean(refParam)) {
+      if (Boolean(refParam) && pathname !== '/register' && !pathname.startsWith('/register/')) {
         setUrlReferralParams({
           ref: refParam || undefined,
           placement: placementParam || undefined,
