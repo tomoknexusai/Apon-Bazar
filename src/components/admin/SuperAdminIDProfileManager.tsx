@@ -20,7 +20,8 @@ import {
   isImmutableSuperAdmin,
   normalizeUserRole,
   normalizeRoleList,
-  getRoleVisibleName
+  getRoleVisibleName,
+  isScopedDeliveryAdmin
 } from '../../lib/rbac';
 import { AccessDenied403 } from '../common/AccessDenied403';
 import {
@@ -1602,10 +1603,14 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                       <td className="p-3.5">
                         <div className="space-y-0.5">
                           <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider inline-block bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
-                            {getRoleVisibleName(user.primaryRole, 'en')}
+                            {isScopedDeliveryAdmin(user)
+                              ? `${user.operationalDesignation || 'Delivery Admin'} (${getRoleVisibleName(user.primaryRole, 'en')})`
+                              : getRoleVisibleName(user.primaryRole, 'en')}
                           </span>
                           <span className="text-[10px] text-neutral-500 dark:text-neutral-400 block font-medium">
-                            {getRoleVisibleName(user.primaryRole, 'bn')}
+                            {isScopedDeliveryAdmin(user)
+                              ? 'ডেলিভারি অ্যাডমিন (ডেলিভারি জোন স্কোপ)'
+                              : getRoleVisibleName(user.primaryRole, 'bn')}
                           </span>
                           {(isTerritoryAdminRole(resolveHighestTerritoryRole(user.primaryRole, user.roles)) ||
                             isExecutiveNationalRole(resolveHighestTerritoryRole(user.primaryRole, user.roles))) && (

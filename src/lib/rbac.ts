@@ -19,6 +19,9 @@
 
 import {
   APPROVED_ROLES,
+  ApprovedRole,
+  ApplicationRoleType,
+  DepartmentCode,
   UserRole,
   UserProfile,
   FIXED_SUPER_ADMIN_ID,
@@ -907,9 +910,18 @@ export function hasResourcePermission(
     return false;
   }
 
-  const override = overrides.find((o) => o.userId === user.id && o.resource === resource);
+  const override = overrides.find((o) => o.userId === user.id && o.resource === resource) ||
+    (Array.isArray(user.permissionOverrides)
+      ? user.permissionOverrides.find((o) => o.resource === resource)
+      : undefined);
   if (override) {
     return Boolean(override.flags[actionKey]);
+  }
+
+  // Hard guard for Delivery Admin (mapped to upazila_admin without inheriting unrelated upazila_admin permissions)
+  if (isScopedDeliveryAdmin(user, overrides)) {
+    const allowedFlag = DELIVERY_ADMIN_EXPLICIT_PERMISSIONS[resource];
+    return allowedFlag ? Boolean(allowedFlag[actionKey]) : false;
   }
 
   return userRoles.some((r) => Boolean(getRoleDefaultPermission(r, resource)[actionKey]));
@@ -964,3 +976,294 @@ export function canAccessExecutiveOverview(user: UserProfile | undefined | null)
   const roles = normalizeRoleList(user.roles, user.primaryRole);
   return roles.includes('managing_director') || roles.includes('super_admin');
 }
+
+// =========================================================================
+// 7-ROLE APPLICATION CONFIGS & DELIVERY ADMIN STRICT PERMISSION ISOLATION
+// =========================================================================
+
+export interface ApplicationRoleConfig {
+  roleType: ApplicationRoleType;
+  approvedRole: ApprovedRole;
+  departmentCode: DepartmentCode;
+  idPrefix: string;
+  prefix: string;
+  trackingPrefix: string;
+  appliedPosition: string;
+  appliedPositionEn: string;
+  appliedPositionBn: string;
+  labelEn: string;
+  labelBn: string;
+  territoryScope: 'none' | 'division' | 'district' | 'upazila_zone' | 'rider_area';
+  requiresDivision: boolean;
+  requiresDistrict: boolean;
+  requiresUpazila: boolean;
+  requiresUpazilaOrZone: boolean;
+  strictSingleActiveQuota: 'none' | 'district' | 'upazila' | 'delivery_zone';
+}
+
+export const APPLICATION_ROLE_TYPES: readonly ApplicationRoleType[] = [
+  'delivery_rider',
+  'divisional_admin',
+  'district_admin',
+  'upazila_admin',
+  'delivery_admin',
+  'hr',
+  'accounting'
+] as const;
+
+export const APPLICATION_ROLE_CONFIGS: Record<ApplicationRoleType, ApplicationRoleConfig> = {
+  delivery_rider: {
+    roleType: 'delivery_rider',
+    approvedRole: 'delivery_rider',
+    departmentCode: 'delivery_rider',
+    idPrefix: 'AponR-',
+    prefix: 'AponR-',
+    trackingPrefix: 'RDR',
+    appliedPosition: 'Delivery Rider',
+    appliedPositionEn: 'Delivery Rider',
+    appliedPositionBn: 'ডেলিভারি রাইডার',
+    labelEn: 'Delivery Rider',
+    labelBn: 'ডেলিভারি রাইডার',
+    territoryScope: 'rider_area',
+    requiresDivision: true,
+    requiresDistrict: true,
+    requiresUpazila: true,
+    requiresUpazilaOrZone: true,
+    strictSingleActiveQuota: 'none'
+  },
+  divisional_admin: {
+    roleType: 'divisional_admin',
+    approvedRole: 'divisional_admin',
+    departmentCode: 'admin_marketing',
+    idPrefix: 'AponDA-',
+    prefix: 'AponDA-',
+    trackingPrefix: 'DIV',
+    appliedPosition: 'Divisional Admin',
+    appliedPositionEn: 'Divisional Admin',
+    appliedPositionBn: 'বিভাগীয় এডমিন',
+    labelEn: 'Divisional Admin',
+    labelBn: 'বিভাগীয় অ্যাডমিন',
+    territoryScope: 'division',
+    requiresDivision: true,
+    requiresDistrict: false,
+    requiresUpazila: false,
+    requiresUpazilaOrZone: false,
+    strictSingleActiveQuota: 'none'
+  },
+  district_admin: {
+    roleType: 'district_admin',
+    approvedRole: 'district_admin',
+    departmentCode: 'admin_marketing',
+    idPrefix: 'AponDTA-',
+    prefix: 'AponDTA-',
+    trackingPrefix: 'DST',
+    appliedPosition: 'District Admin',
+    appliedPositionEn: 'District Admin',
+    appliedPositionBn: 'জেলা এডমিন',
+    labelEn: 'District Admin',
+    labelBn: 'জেলা অ্যাডমিন',
+    territoryScope: 'district',
+    requiresDivision: true,
+    requiresDistrict: true,
+    requiresUpazila: false,
+    requiresUpazilaOrZone: false,
+    strictSingleActiveQuota: 'district'
+  },
+  upazila_admin: {
+    roleType: 'upazila_admin',
+    approvedRole: 'upazila_admin',
+    departmentCode: 'admin_marketing',
+    idPrefix: 'AponOO-',
+    prefix: 'AponOO-',
+    trackingPrefix: 'UPZ',
+    appliedPosition: 'Upazila Admin / Operational Officer',
+    appliedPositionEn: 'Upazila Admin / Operational Officer',
+    appliedPositionBn: 'উপজেলা এডমিন / অপারেশনাল অফিসার',
+    labelEn: 'Upazila Admin / Operational Officer',
+    labelBn: 'উপজেলা অ্যাডমিন / অফিসার',
+    territoryScope: 'upazila_zone',
+    requiresDivision: true,
+    requiresDistrict: true,
+    requiresUpazila: true,
+    requiresUpazilaOrZone: true,
+    strictSingleActiveQuota: 'upazila'
+  },
+  delivery_admin: {
+    roleType: 'delivery_admin',
+    approvedRole: 'upazila_admin',
+    departmentCode: 'delivery_rider',
+    idPrefix: 'AponOO-',
+    prefix: 'AponOO-',
+    trackingPrefix: 'DEL',
+    appliedPosition: 'Delivery Admin',
+    appliedPositionEn: 'Delivery Admin',
+    appliedPositionBn: 'ডেলিভারি এডমিন',
+    labelEn: 'Delivery Admin',
+    labelBn: 'ডেলিভারি অ্যাডমিন',
+    territoryScope: 'upazila_zone',
+    requiresDivision: true,
+    requiresDistrict: true,
+    requiresUpazila: true,
+    requiresUpazilaOrZone: true,
+    strictSingleActiveQuota: 'delivery_zone'
+  },
+  hr: {
+    roleType: 'hr',
+    approvedRole: 'hr_officer',
+    departmentCode: 'hr',
+    idPrefix: 'AponHR-',
+    prefix: 'AponHR-',
+    trackingPrefix: 'HR',
+    appliedPosition: 'HR Officer',
+    appliedPositionEn: 'HR Officer',
+    appliedPositionBn: 'এইচআর অফিসার',
+    labelEn: 'HR Officer',
+    labelBn: 'এইচআর (HR) অফিসার',
+    territoryScope: 'none',
+    requiresDivision: false,
+    requiresDistrict: false,
+    requiresUpazila: false,
+    requiresUpazilaOrZone: false,
+    strictSingleActiveQuota: 'none'
+  },
+  accounting: {
+    roleType: 'accounting',
+    approvedRole: 'account_officer',
+    departmentCode: 'accounts_finance',
+    idPrefix: 'AponAO-',
+    prefix: 'AponAO-',
+    trackingPrefix: 'ACC',
+    appliedPosition: 'Account Officer',
+    appliedPositionEn: 'Account Officer',
+    appliedPositionBn: 'অ্যাকাউন্ট অফিসার',
+    labelEn: 'Account Officer',
+    labelBn: 'অ্যাকাউন্টিং ও ফিন্যান্স অফিসার',
+    territoryScope: 'none',
+    requiresDivision: false,
+    requiresDistrict: false,
+    requiresUpazila: false,
+    requiresUpazilaOrZone: false,
+    strictSingleActiveQuota: 'none'
+  }
+};
+
+export function normalizeApplicationRoleType(raw: unknown): ApplicationRoleType | null {
+  if (!raw) return null;
+  const clean = String(raw).toLowerCase().trim();
+  switch (clean) {
+    case 'delivery_rider':
+    case 'delivery-rider':
+    case 'delivery rider':
+    case 'delivery_man':
+    case 'delivery man':
+    case 'rider':
+      return 'delivery_rider';
+    case 'divisional_admin':
+    case 'divisional-admin':
+    case 'divisional admin':
+    case 'division_admin':
+      return 'divisional_admin';
+    case 'district_admin':
+    case 'district-admin':
+    case 'district admin':
+    case 'admin':
+      return 'district_admin';
+    case 'upazila_admin':
+    case 'upazila-admin':
+    case 'upazila admin':
+    case 'operational_officer':
+    case 'operations_officer':
+    case 'operation_officer':
+    case 'upazila admin / operational officer':
+      return 'upazila_admin';
+    case 'delivery_admin':
+    case 'delivery-admin':
+    case 'delivery admin':
+      return 'delivery_admin';
+    case 'hr':
+    case 'hr_officer':
+    case 'hr-officer':
+    case 'hr officer':
+    case 'human_resources':
+      return 'hr';
+    case 'accounting':
+    case 'account_officer':
+    case 'account-officer':
+    case 'account officer':
+    case 'accounts':
+    case 'finance':
+    case 'finance_officer':
+      return 'accounting';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Explicit Delivery Admin permission map (mapped to upazila_admin WITHOUT inheriting unrelated permissions).
+ * Grants ONLY delivery_rider_ops; explicitly denies department_overview, customer_network_ops,
+ * seller_dealer_ops, finance_regional_summary, and customer_care_tickets.
+ */
+export const DELIVERY_ADMIN_EXPLICIT_PERMISSIONS: Partial<
+  Record<GovernanceResourceKey, ResourcePermissionFlags>
+> = {
+  delivery_rider_ops: { ...FULL_ACCESS },
+  department_overview: { ...DENY_ALL },
+  customer_network_ops: { ...DENY_ALL },
+  seller_dealer_ops: { ...DENY_ALL },
+  finance_regional_summary: { ...DENY_ALL },
+  customer_care_tickets: { ...DENY_ALL },
+  executive_reports: { ...DENY_ALL },
+  executive_approvals: { ...DENY_ALL },
+  user_identity_management: { ...DENY_ALL },
+  role_permission_matrix: { ...DENY_ALL },
+  system_security_settings: { ...DENY_ALL },
+  territory_management: { ...DENY_ALL },
+  marketing_campaigns: { ...DENY_ALL },
+  finance_company_ledger: { ...DENY_ALL },
+  finance_settlements_withdrawals: { ...DENY_ALL },
+  hr_employees_attendance: { ...DENY_ALL },
+  hr_payroll_management: { ...DENY_ALL },
+  customer_care_disputes_refunds: { ...DENY_ALL },
+  audit_logs: { ...DENY_ALL }
+};
+
+export function isScopedDeliveryAdmin(
+  user: UserProfile | undefined | null,
+  overrides: GovernancePermissionOverride[] = []
+): boolean {
+  if (!user) return false;
+  const roles = normalizeRoleList(user.roles, user.primaryRole);
+  if (
+    roles.includes('super_admin') ||
+    roles.includes('managing_director') ||
+    roles.includes('divisional_admin') ||
+    roles.includes('district_admin')
+  ) {
+    return false;
+  }
+  if (!roles.includes('upazila_admin')) {
+    return false;
+  }
+  if (user.departmentCode === 'delivery_rider') return true;
+  const designation = String(user.operationalDesignation || user.appliedPosition || '')
+    .trim()
+    .toLowerCase();
+  if (designation === 'delivery admin' || designation === 'delivery_admin') return true;
+
+  const combinedOverrides = [
+    ...(Array.isArray(user.permissionOverrides) ? user.permissionOverrides : []),
+    ...overrides.filter((o) => o.userId === user.id)
+  ];
+  const sellerOverride = combinedOverrides.find((o) => o.resource === 'seller_dealer_ops');
+  const networkOverride = combinedOverrides.find((o) => o.resource === 'customer_network_ops');
+  const deliveryOverride = combinedOverrides.find((o) => o.resource === 'delivery_rider_ops');
+  return Boolean(
+    sellerOverride &&
+      !sellerOverride.flags.view &&
+      networkOverride &&
+      !networkOverride.flags.view &&
+      deliveryOverride?.flags.manage
+  );
+}
+

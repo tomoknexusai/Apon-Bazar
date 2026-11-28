@@ -257,6 +257,7 @@ export interface UniquenessExternalCheck {
     conflictField?: 'username' | 'email';
     conflictValue?: string;
   }>;
+  hasMobileConflict?: (params: { mobileNumber: string; excludeId?: string }) => Promise<string | null>;
 }
 
 export function createStaffAccountsAuthStore(
@@ -356,16 +357,25 @@ export function createStaffAccountsAuthStore(
 
   async function checkUniqueCredentials(
     payload: StaffAccountsStorePayload,
-    params: { username: string; email: string; excludeId?: string }
+    params: {
+      username: string;
+      email: string;
+      mobileNumber?: string;
+      aponUniqueId?: string;
+      excludeId?: string;
+    }
   ): Promise<{ ok: boolean; message?: string }> {
     const cleanUserLower = params.username.trim().toLowerCase();
     const cleanEmailLower = params.email.trim().toLowerCase();
+    const cleanAponLower = (params.aponUniqueId || '').trim().toLowerCase();
+    const normMob = normalizePhone(params.mobileNumber);
 
     const dupUsername = payload.accounts.find(
       (a) =>
         a.id !== params.excludeId &&
         (a.username.trim().toLowerCase() === cleanUserLower ||
           a.permanentMemberId.trim().toLowerCase() === cleanUserLower ||
+          a.aponUniqueId.trim().toLowerCase() === cleanUserLower ||
           a.id.trim().toLowerCase() === cleanUserLower)
     );
     if (dupUsername) {
@@ -373,6 +383,23 @@ export function createStaffAccountsAuthStore(
         ok: false,
         message: `লগইন আইডি '${params.username.trim()}' ইতোমধ্যে ব্যবহৃত হয়েছে (${dupUsername.fullName})। অনুগ্রহ করে ভিন্ন লগইন আইডি দিন।`
       };
+    }
+
+    if (cleanAponLower) {
+      const dupApon = payload.accounts.find(
+        (a) =>
+          a.id !== params.excludeId &&
+          (a.permanentMemberId.trim().toLowerCase() === cleanAponLower ||
+            a.aponUniqueId.trim().toLowerCase() === cleanAponLower ||
+            a.username.trim().toLowerCase() === cleanAponLower ||
+            a.id.trim().toLowerCase() === cleanAponLower)
+      );
+      if (dupApon) {
+        return {
+          ok: false,
+          message: `ইউনিক আইডি '${params.aponUniqueId}' ইতোমধ্যে অন্য একটি অ্যাকাউন্টে (${dupApon.fullName}) ব্যবহৃত হয়েছে।`
+        };
+      }
     }
 
     const dupEmail = payload.accounts.find(
@@ -383,6 +410,20 @@ export function createStaffAccountsAuthStore(
         ok: false,
         message: `ইমেইল ঠিকানা '${params.email.trim()}' ইতোমধ্যে ব্যবহৃত হয়েছে (${dupEmail.fullName})।`
       };
+    }
+
+    if (normMob.length >= 10) {
+      const dupMobile = payload.accounts.find(
+        (a) =>
+          a.id !== params.excludeId &&
+          normalizePhone(a.mobileNumber) === normMob
+      );
+      if (dupMobile) {
+        return {
+          ok: false,
+          message: `মোবাইল নম্বর '${normMob}' ইতোমধ্যে অন্য একটি অ্যাকাউন্টে (${dupMobile.fullName}) ব্যবহৃত হয়েছে।`
+        };
+      }
     }
 
     if (externalCheck?.hasLoginIdOrEmail) {
@@ -398,6 +439,16 @@ export function createStaffAccountsAuthStore(
           ok: false,
           message: `ইমেইল ঠিকানা '${params.email.trim()}' সিস্টেমের অন্য অ্যাকাউন্টে ইতোমধ্যে ব্যবহৃত হয়েছে।`
         };
+      }
+    }
+
+    if (normMob.length >= 10 && externalCheck?.hasMobileConflict) {
+      const extMob = await externalCheck.hasMobileConflict({
+        mobileNumber: normMob,
+        excludeId: params.excludeId
+      });
+      if (extMob) {
+        return { ok: false, message: extMob };
       }
     }
 
@@ -445,6 +496,7 @@ export function createStaffAccountsAuthStore(
                 acc.id,
                 acc.username,
                 acc.permanentMemberId,
+                acc.aponUniqueId,
                 acc.fullName,
                 acc.email,
                 acc.mobileNumber,
@@ -463,8 +515,13 @@ export function createStaffAccountsAuthStore(
     getAccountById: async (id: string): Promise<ManagedStaffAccount | null> => {
       return runWithLock(() => {
         const payload = loadStore();
+        const lower = id.trim().toLowerCase();
         const match = payload.accounts.find(
-          (a) => a.id === id || a.permanentMemberId === id || a.username.toLowerCase() === id.toLowerCase()
+          (a) =>
+            a.id.toLowerCase() === lower ||
+            a.permanentMemberId.toLowerCase() === lower ||
+            a.aponUniqueId.toLowerCase() === lower ||
+            a.username.toLowerCase() === lower
         );
         return match ? sanitizeStaffAccount(match) : null;
       });
@@ -494,11 +551,20 @@ export function createStaffAccountsAuthStore(
       zoneName?: string;
       // Optional Address fields
       division?: string;
+      divisionId?: string;
       district?: string;
+      districtId?: string;
       upazila?: string;
+      upazilaId?: string;
       unionName?: string;
       area?: string;
       postalCode?: string;
+      // Optional Canonical ID & KYC fields
+      permanentMemberId?: string;
+      aponUniqueId?: string;
+      nationalId?: string;
+      dateOfBirth?: string;
+      gender?: Gender;
     }): Promise<{
       success: boolean;
       statusCode: number;
@@ -535,7 +601,13 @@ export function createStaffAccountsAuthStore(
           return { success: false, statusCode: 400, message: pwCheck.message || 'Invalid password' };
         }
 
-        const uniq = await checkUniqueCredentials(payload, { username, email });
+        const requestedPermId = (params.permanentMemberId || params.aponUniqueId || '').trim();
+        const uniq = await checkUniqueCredentials(payload, {
+          username,
+          email,
+          mobileNumber,
+          aponUniqueId: requestedPermId || undefined
+        });
         if (!uniq.ok) {
           return { success: false, statusCode: 409, message: uniq.message || 'Duplicate credential' };
         }
@@ -543,14 +615,16 @@ export function createStaffAccountsAuthStore(
         const nowIso = new Date().toISOString();
         const isRider = params.roleGroup === 'rider';
 
-        // Generate non-colliding permanentMemberId
+        // Generate non-colliding permanentMemberId (use canonical ID if supplied and unique)
         const prefix = isRider ? 'AponR-' : 'AponVDS-';
         const existingNums = payload.accounts
           .filter((a) => a.permanentMemberId.startsWith(prefix))
           .map((a) => parseInt(a.permanentMemberId.replace(prefix, ''), 10))
           .filter((n) => !Number.isNaN(n));
         const nextNum = (existingNums.length ? Math.max(...existingNums) : 0) + 1;
-        const permanentMemberId = `${prefix}${String(nextNum).padStart(6, '0')}`;
+        const permanentMemberId = requestedPermId
+          ? requestedPermId
+          : `${prefix}${String(nextNum).padStart(6, '0')}`;
         const newId = `${isRider ? 'usr-rider' : 'usr-dealer'}-${Date.now()}`;
 
         const syncedZone = !isRider
@@ -582,18 +656,24 @@ export function createStaffAccountsAuthStore(
               userId: newId,
               title: isRider ? 'ডেলিভারি সার্ভিস এরিয়া' : 'ডিলার আউটলেট',
               userType: isRider ? 'delivery_rider' : 'seller',
-              division: syncedZone.mandatoryAddress.division || (params.division || 'ঢাকা').trim(),
-              district: syncedZone.mandatoryAddress.district || (params.district || 'ঢাকা').trim(),
-              upazila: syncedZone.mandatoryAddress.upazila || (params.upazila || 'মিরপুর').trim()
+              division: syncedZone.mandatoryAddress.division || (params.division || '').trim(),
+              divisionId: syncedZone.mandatoryAddress.divisionId || params.divisionId,
+              district: syncedZone.mandatoryAddress.district || (params.district || '').trim(),
+              districtId: syncedZone.mandatoryAddress.districtId || params.districtId,
+              upazila: syncedZone.mandatoryAddress.upazila || (params.upazila || '').trim(),
+              upazilaId: syncedZone.mandatoryAddress.upazilaId || params.upazilaId
             }
           : {
               id: `addr-${newId}`,
               userId: newId,
               title: isRider ? 'ডেলিভারি সার্ভিস এরিয়া' : 'ডিলার আউটলেট',
               userType: isRider ? 'delivery_rider' : 'seller',
-              division: (params.division || 'ঢাকা').trim(),
-              district: (params.district || 'ঢাকা').trim(),
-              upazila: (params.upazila || 'মিরপুর').trim(),
+              division: (params.division || '').trim(),
+              divisionId: params.divisionId?.trim() || undefined,
+              district: (params.district || '').trim(),
+              districtId: params.districtId?.trim() || undefined,
+              upazila: (params.upazila || '').trim(),
+              upazilaId: params.upazilaId?.trim() || undefined,
               unionName: (params.unionName || '').trim(),
               area: (params.area || '').trim(),
               postalCode: (params.postalCode || '1000').trim(),
@@ -610,6 +690,9 @@ export function createStaffAccountsAuthStore(
           fullName,
           email,
           mobileNumber,
+          nationalId: params.nationalId?.trim() || undefined,
+          dateOfBirth: params.dateOfBirth?.trim() || undefined,
+          gender: params.gender,
           roleGroup: params.roleGroup,
           primaryRole: isRider ? 'delivery_rider' : 'seller',
           roles: isRider ? ['delivery_rider'] : ['seller'],
@@ -627,8 +710,8 @@ export function createStaffAccountsAuthStore(
           tradeLicenseBusinessName: !isRider ? (params.tradeLicenseBusinessName || params.shopName || '').trim() : undefined,
           tradeLicenseNumber: !isRider ? (params.tradeLicenseNumber || '').trim() : undefined,
           dealerOwnerName: !isRider ? (params.dealerOwnerName || fullName).trim() : undefined,
-          zoneId: !isRider ? syncedZone?.zoneId : undefined,
-          zoneName: !isRider ? syncedZone?.zoneName : undefined,
+          zoneId: !isRider ? syncedZone?.zoneId : (params.zoneId || params.upazilaId || undefined),
+          zoneName: !isRider ? syncedZone?.zoneName : (params.zoneName || undefined),
           mandatoryAddress: addr
         };
 
@@ -726,6 +809,7 @@ export function createStaffAccountsAuthStore(
         const uniq = await checkUniqueCredentials(payload, {
           username: nextUsername,
           email: nextEmail,
+          mobileNumber: params.mobileNumber !== undefined ? String(params.mobileNumber).trim() : undefined,
           excludeId: target.id
         });
         if (!uniq.ok) {
@@ -965,6 +1049,64 @@ export function createStaffAccountsAuthStore(
       });
     },
 
+    completeCredentialSetupPassword: async (params: {
+      targetId: string;
+      newPassword: string;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      account?: ManagedStaffAccount;
+    }> => {
+      return runWithLock(() => {
+        const payload = loadStore();
+        const cleanId = (params.targetId || '').trim().toLowerCase();
+        const idx = payload.accounts.findIndex(
+          (a) =>
+            a.id.toLowerCase() === cleanId ||
+            a.permanentMemberId.toLowerCase() === cleanId ||
+            a.aponUniqueId.toLowerCase() === cleanId ||
+            a.username.toLowerCase() === cleanId
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'স্টাফ অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' };
+        }
+        const pwCheck = validateStrongPassword(params.newPassword);
+        if (!pwCheck.valid) {
+          return { success: false, statusCode: 400, message: pwCheck.message || 'Invalid password' };
+        }
+        const nowIso = new Date().toISOString();
+        const target = payload.accounts[idx];
+        const updated: StoredStaffAccountRecord = {
+          ...target,
+          passwordHash: scryptHashPassword(params.newPassword.trim()),
+          passwordSetBySuperAdmin: false,
+          mustChangePassword: false,
+          lastPasswordResetAt: nowIso,
+          updatedAt: nowIso
+        };
+        payload.accounts[idx] = updated;
+        appendAuditLog(payload, {
+          superAdminId: updated.id,
+          superAdminName: updated.fullName,
+          targetAccountId: updated.id,
+          targetUsername: updated.username,
+          targetRole: updated.primaryRole,
+          actionType: updated.roleGroup === 'rider' ? 'RIDER_PASSWORD_RESET' : 'DEALER_PASSWORD_RESET',
+          changedFields: ['passwordHash', 'mustChangePassword'],
+          details: `Approved staff member completed initial credential password setup (${updated.permanentMemberId}).`
+        });
+        writeAtomicSync(payload);
+        cached = payload;
+        return {
+          success: true,
+          statusCode: 200,
+          message: 'পাসওয়ার্ড সফলভাবে সেট করা হয়েছে। এখন আপনি লগইন করতে পারবেন।',
+          account: sanitizeStaffAccount(updated)
+        };
+      });
+    },
+
     toggleStatus: async (params: {
       roleGroup: 'rider' | 'dealer';
       accountId: string;
@@ -1055,6 +1197,7 @@ export function createStaffAccountsAuthStore(
         const idx = payload.accounts.findIndex((acc) => {
           if (acc.username.trim().toLowerCase() === lower) return true;
           if (acc.permanentMemberId.trim().toLowerCase() === lower) return true;
+          if (acc.aponUniqueId.trim().toLowerCase() === lower) return true;
           if (acc.id.trim().toLowerCase() === lower) return true;
           if (acc.email.trim().toLowerCase() === lower) return true;
           if (normMob.length >= 10 && normalizePhone(acc.mobileNumber) === normMob) return true;

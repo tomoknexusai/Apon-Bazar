@@ -1,41 +1,133 @@
 /**
- * APON BAZAR APPLICATION ROLE SYSTEM ENGINE
- * Comprehensive Management for:
- * 1. District Admin (Strictly 1 Active per District)
- * 2. Upazila Operational Officer (Strictly 1 Active per Upazila)
- * 3. Product Delivery Man (Unlimited across all Districts/Upazilas)
+ * APON BAZAR APPLICATION ROLE SYSTEM ENGINE (7-Role Server-Authoritative Context)
+ * Supports all 7 public application positions mapped strictly onto the 12 approved RBAC roles:
+ * 1. delivery_rider   -> ApprovedRole: 'delivery_rider'   (AponR-)
+ * 2. divisional_admin -> ApprovedRole: 'divisional_admin' (AponDA-)
+ * 3. district_admin   -> ApprovedRole: 'district_admin'   (AponDTA-, 1 per District)
+ * 4. upazila_admin    -> ApprovedRole: 'upazila_admin'    (AponOO-, 1 per Upazila)
+ * 5. delivery_admin   -> ApprovedRole: 'upazila_admin'    (AponOO-, Delivery Zone scoped, 1 per Zone)
+ * 6. hr               -> ApprovedRole: 'hr_officer'       (AponHR-)
+ * 7. accounting       -> ApprovedRole: 'account_officer'  (AponAO-)
  *
  * STRICT SECURITY RULE:
- * Application data is sensitive administrative information and is visible
- * EXCLUSIVELY to authorized Super Admin users.
- *
- * Project: আপন বাজার (APON BAZAR)
+ * - Application lists & audit logs are visible EXCLUSIVELY to authorized Super Admin.
+ * - Super Admin is the ONLY final approver.
+ * - Never stores or exposes plaintext passwords, password hashes, or unverified setup secrets.
  */
 
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import {
   RoleApplication,
   ApplicationRoleType,
+  ApprovedRole,
+  DepartmentCode,
   ApplicationStatus,
   DistrictAdminQuota,
   UpazilaOfficerQuota,
+  DeliveryAdminQuota,
   UserProfile,
-  UserRole,
-  ServiceAddress,
   ApplicationAuditLog,
   FIXED_SUPER_ADMIN_ID
 } from '../types';
 import { useAuth } from './AuthContext';
 import { useNotifications } from './NotificationContext';
 import { BD_DIVISIONS } from '../lib/bd-locations';
-import { canAccessRoleApplications } from '../lib/rbac';
+import {
+  canAccessRoleApplications,
+  isScopedDeliveryAdmin,
+  normalizeApplicationRoleType,
+  normalizeUserRole
+} from '../lib/rbac';
+
+export interface PublicApplicationTrackingView {
+  id: string;
+  applicationId: string;
+  trackingNumber: string;
+  roleType: ApplicationRoleType;
+  approvedRole: ApprovedRole;
+  departmentCode: DepartmentCode;
+  appliedPosition: string;
+  fullName: string;
+  division: string;
+  district: string;
+  upazila?: string;
+  zoneName?: string;
+  status: ApplicationStatus;
+  assignedRoleUniqueId?: string;
+  passwordSetupRequired?: boolean;
+  rejectionReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface ServerVacanciesSummary {
+  totalApplications: number;
+  pendingApplications: number;
+  totalDivisions: number;
+  activeDivisionalAdmins: number;
+  totalDistricts: number;
+  districtsOccupied: number;
+  districtsVacant: number;
+  totalUpazilas: number;
+  upazilasOccupied: number;
+  upazilasVacant: number;
+  totalDeliveryZones: number;
+  deliveryZonesOccupied: number;
+  deliveryZonesVacant: number;
+  totalDeliveryMen: number;
+  activeHrOfficers: number;
+  activeAccountOfficers: number;
+  districtQuotas: Array<{
+    districtId: string;
+    districtName: string;
+    districtNameEn: string;
+    divisionId: string;
+    divisionName: string;
+    hasActiveAdmin: boolean;
+    activeAdminId?: string;
+    activeAdminName?: string;
+    activeAdminMobile?: string;
+    activeAdminMemberId?: string;
+    pendingApplicationsCount: number;
+  }>;
+  upazilaQuotas: Array<{
+    upazilaId: string;
+    zoneId: string;
+    zoneName: string;
+    upazilaName: string;
+    upazilaNameEn: string;
+    districtId: string;
+    districtName: string;
+    divisionName: string;
+    hasActiveOfficer: boolean;
+    activeOfficerId?: string;
+    activeOfficerName?: string;
+    activeOfficerMobile?: string;
+    activeOfficerMemberId?: string;
+    pendingApplicationsCount: number;
+    hasActiveDeliveryAdmin: boolean;
+    activeDeliveryAdminId?: string;
+    activeDeliveryAdminName?: string;
+    activeDeliveryAdminMobile?: string;
+    activeDeliveryAdminMemberId?: string;
+    pendingDeliveryAdminCount: number;
+  }>;
+}
 
 interface RoleApplicationContextType {
   applications: RoleApplication[];
   isSuperAdminAuthorized: boolean;
   auditLogs: ApplicationAuditLog[];
-  
-  // Vacancy & Area Validation Queries
+  isLoading: boolean;
+  refreshApplicationsData: () => Promise<void>;
+
+  // Vacancy & Area Validation Queries across Roles
+  checkDivisionalAdminVacancy: (divisionName: string) => {
+    isVacant: boolean;
+    activeCount: number;
+    pendingCount: number;
+    message: string;
+  };
   checkDistrictAdminVacancy: (districtName: string) => {
     isVacant: boolean;
     activeAdmin?: UserProfile;
@@ -48,23 +140,55 @@ interface RoleApplicationContextType {
     pendingCount: number;
     message: string;
   };
+  checkDeliveryAdminVacancy: (districtName: string, upazilaOrZone: string) => {
+    isVacant: boolean;
+    activeDeliveryAdmin?: UserProfile;
+    pendingCount: number;
+    message: string;
+  };
   getDeliveryMenCountForArea: (districtName: string, upazilaName?: string) => {
     activeCount: number;
     pendingCount: number;
   };
-  
-  // Submission & Tracking (Applicant-safe)
+
+  // Submission & Public Safe Tracking + Credential Setup
   submitRoleApplication: (
     data: Omit<RoleApplication, 'id' | 'trackingNumber' | 'status' | 'createdAt' | 'updatedAt'>
-  ) => Promise<{ success: boolean; application?: RoleApplication; trackingNumber?: string; message: string }>;
-  
+  ) => Promise<{
+    success: boolean;
+    application?: RoleApplication;
+    trackingNumber?: string;
+    message: string;
+  }>;
+
+  trackApplicationPublic: (
+    trackingNumberOrMobile: string
+  ) => Promise<{ success: boolean; data?: PublicApplicationTrackingView; message?: string }>;
   getApplicationByTracking: (trackingNumberOrMobile: string) => RoleApplication | undefined;
   getApplicationsByMobile: (mobile: string) => RoleApplication[];
-  
+  requestCredentialSetup: (params: {
+    trackingNumber?: string;
+    applicationId?: string;
+    mobileNumber: string;
+    otp: string;
+  }) => Promise<{ success: boolean; setupToken?: string; message: string }>;
+  completePasswordSetup: (params: {
+    setupToken: string;
+    newPassword: string;
+  }) => Promise<{ success: boolean; message: string }>;
+
   // Super Admin Exclusive Management Actions
   putUnderReview: (applicationId: string, notes?: string) => Promise<{ success: boolean; message: string }>;
   rejectApplication: (applicationId: string, reason: string) => Promise<{ success: boolean; message: string }>;
-  approveApplication: (applicationId: string) => Promise<{ success: boolean; user?: UserProfile; roleId?: string; message: string }>;
+  approveApplication: (
+    applicationId: string
+  ) => Promise<{
+    success: boolean;
+    user?: UserProfile;
+    roleId?: string;
+    assignedRoleUniqueId?: string;
+    message: string;
+  }>;
   deleteApplication: (applicationId: string) => Promise<{ success: boolean; message: string }>;
   requestApplicantInfo: (applicationId: string, infoRequestText: string) => Promise<{ success: boolean; message: string }>;
   addInternalNote: (applicationId: string, noteText: string) => Promise<{ success: boolean; message: string }>;
@@ -76,989 +200,881 @@ interface RoleApplicationContextType {
     position?: string,
     reasonOrNote?: string
   ) => void;
-  
+
   // Quota & Area Summaries
   getAllDistrictQuotas: () => DistrictAdminQuota[];
   getAllUpazilaQuotas: (districtName?: string) => UpazilaOfficerQuota[];
+  getAllDeliveryAdminQuotas: (districtName?: string) => DeliveryAdminQuota[];
   getOverallStats: () => {
     totalApplications: number;
     pendingApplications: number;
     approvedAdminsCount: number;
+    totalDivisions: number;
+    activeDivisionalAdmins: number;
     totalDistricts: number;
     districtsOccupied: number;
     districtsVacant: number;
     totalUpazilas: number;
     upazilasOccupied: number;
     upazilasVacant: number;
+    totalDeliveryZones: number;
+    deliveryZonesOccupied: number;
+    deliveryZonesVacant: number;
     totalDeliveryMen: number;
+    activeHrOfficers: number;
+    activeAccountOfficers: number;
   };
 }
-
-const STORAGE_APPLICATIONS_KEY = 'aano_bazar_role_applications_v2';
-const STORAGE_APP_AUDIT_LOGS_KEY = 'aano_bazar_app_audit_logs_v2';
-
-const CONFIRMED_DEMO_APP_IDS = new Set([
-  'APP-000001',
-  'APP-000002',
-  'APP-000003',
-  'APP-000004',
-  'APP-000005',
-  'APP-000006'
-]);
-
-const initialSeedApplications: RoleApplication[] = [];
-
-const initialSeedAuditLogs: ApplicationAuditLog[] = [];
 
 const RoleApplicationContext = createContext<RoleApplicationContextType | undefined>(undefined);
 
 export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { allUsers, currentUser, updateUserByAdmin, registerUser } = useAuth();
-  const { addToast, sendNotification } = useNotifications();
+  const { allUsers, currentUser, refreshAllUsersForSuperAdmin } = useAuth();
+  const { addToast } = useNotifications();
 
   const isSuperAdminAuthorized = useMemo(() => {
     return canAccessRoleApplications(currentUser);
   }, [currentUser]);
 
-  // Secure raw applications store (strips confirmed demo IDs if cached locally)
-  const [storedApplications, setStoredApplications] = useState<RoleApplication[]>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_APPLICATIONS_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          return parsed
-            .filter((app) => !CONFIRMED_DEMO_APP_IDS.has(app?.id || app?.applicationId))
-            .map((app) => {
-              const rawType = String(app?.roleType || '').toLowerCase();
-              const normalizedType: ApplicationRoleType =
-                rawType === 'divisional_admin'
-                  ? 'divisional_admin'
-                  : rawType === 'admin' || rawType === 'district_admin'
-                  ? 'district_admin'
-                  : rawType === 'operational_officer' || rawType === 'operations_officer' || rawType === 'upazila_admin'
-                  ? 'upazila_admin'
-                  : 'delivery_rider';
-              return { ...app, roleType: normalizedType };
-            });
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load applications from localStorage', e);
-    }
-    return initialSeedApplications;
-  });
+  const [storedApplications, setStoredApplications] = useState<RoleApplication[]>([]);
+  const [auditLogs, setAuditLogs] = useState<ApplicationAuditLog[]>([]);
+  const [vacanciesSummary, setVacanciesSummary] = useState<ServerVacanciesSummary | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
 
-  // Secure audit logs store
-  const [auditLogs, setAuditLogs] = useState<ApplicationAuditLog[]>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_APP_AUDIT_LOGS_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((log) => !CONFIRMED_DEMO_APP_IDS.has(log?.applicationId));
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load audit logs from localStorage', e);
-    }
-    return initialSeedAuditLogs;
-  });
-
+  // Clean up any legacy client-side localStorage application caches to prevent stale/demo bleed
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_APPLICATIONS_KEY, JSON.stringify(storedApplications));
-    } catch (e) {
-      console.error('Failed to persist applications to localStorage', e);
+      localStorage.removeItem('aano_bazar_role_applications_v2');
+      localStorage.removeItem('aano_bazar_app_audit_logs_v2');
+    } catch {
+      // Ignore storage errors
     }
-  }, [storedApplications]);
+  }, []);
+
+  const buildSuperAdminHeaders = useCallback((): Record<string, string> => {
+    const actorId = currentUser?.id || FIXED_SUPER_ADMIN_ID;
+    const actorRole = normalizeUserRole(currentUser?.primaryRole || 'super_admin');
+    const actorName = encodeURIComponent(currentUser?.fullName || 'Mirza Khatib Uddin');
+    return {
+      'Content-Type': 'application/json',
+      'x-user-id': actorId,
+      'x-user-role': actorRole,
+      'x-user-name': actorName
+    };
+  }, [currentUser?.id, currentUser?.primaryRole, currentUser?.fullName]);
+
+  const fetchVacancies = useCallback(async () => {
+    try {
+      const res = await fetch('/api/applications/vacancies');
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.success && json?.data) {
+        setVacanciesSummary(json.data as ServerVacanciesSummary);
+      }
+    } catch {
+      // Non-fatal fallback to local user calculation
+    }
+  }, []);
+
+  const refreshApplicationsData = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      await fetchVacancies();
+      if (!isSuperAdminAuthorized) {
+        setStoredApplications([]);
+        setAuditLogs([]);
+        return;
+      }
+
+      const headers = buildSuperAdminHeaders();
+      const [appsRes, logsRes] = await Promise.all([
+        fetch('/api/applications', { headers }),
+        fetch('/api/applications/audit-logs', { headers })
+      ]);
+
+      if (appsRes.ok) {
+        const appsJson = await appsRes.json();
+        if (appsJson?.success && Array.isArray(appsJson.data)) {
+          setStoredApplications(appsJson.data as RoleApplication[]);
+        }
+      }
+      if (logsRes.ok) {
+        const logsJson = await logsRes.json();
+        if (logsJson?.success && Array.isArray(logsJson.data)) {
+          setAuditLogs(logsJson.data as ApplicationAuditLog[]);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load role applications:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [fetchVacancies, isSuperAdminAuthorized, buildSuperAdminHeaders]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_APP_AUDIT_LOGS_KEY, JSON.stringify(auditLogs));
-    } catch (e) {
-      console.error('Failed to persist audit logs to localStorage', e);
-    }
-  }, [auditLogs]);
+    void refreshApplicationsData();
+  }, [refreshApplicationsData]);
 
-  // =========================================================================
-  // STRICT DATA VISIBILITY ENFORCEMENT:
-  // If user is NOT Super Admin, return empty array to prevent client leaks.
-  // =========================================================================
+  // Strict Data Visibility: non-Super-Admin always receives empty array
   const applications = useMemo(() => {
-    if (!isSuperAdminAuthorized) {
-      return [];
-    }
-    return storedApplications;
+    return isSuperAdminAuthorized ? storedApplications : [];
   }, [isSuperAdminAuthorized, storedApplications]);
 
-  // Helper to log application audit
-  const logApplicationAudit = (
-    action: string,
-    applicationId: string,
-    applicantName?: string,
-    position?: string,
-    reasonOrNote?: string
-  ) => {
-    const nowIso = new Date().toISOString();
-    const nowDate = nowIso.slice(0, 10);
-    const nowTime = new Date().toTimeString().slice(0, 8);
-
-    const newLog: ApplicationAuditLog = {
-      id: `AUD-APP-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      superAdminId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
-      superAdminName: currentUser?.fullName || 'Super Admin',
-      applicationId,
-      applicantName: applicantName || 'Applicant',
-      appliedPosition: position || 'Responsible Position',
-      action,
-      date: nowDate,
-      time: nowTime,
-      reasonOrNote: reasonOrNote || `Action '${action}' executed`,
-      createdAt: nowIso
-    };
-
-    setAuditLogs((prev) => [newLog, ...prev]);
-  };
-
-  // =========================================================================
-  // 1. VACANCY & AREA QUOTA LOGIC (Strict 1 Admin / District, 1 Officer / Upazila)
-  // =========================================================================
-
-  const checkDistrictAdminVacancy = (districtName: string) => {
-    if (!districtName) {
-      return { isVacant: true, pendingCount: 0, message: 'জেলা নির্বাচন করুন।' };
-    }
-
-    const cleanDistrict = districtName.trim().toLowerCase();
-
-    // 1. Find active District Admin in allUsers
-    const activeAdmin = allUsers.find((u) => {
-      const isActive = u.accountStatus === 'active';
-      const hasAdminRole = u.roles?.includes('district_admin') || u.primaryRole === 'district_admin';
-      const userDistrict = (u.mandatoryAddress?.district || '').trim().toLowerCase();
-      return isActive && hasAdminRole && userDistrict === cleanDistrict;
-    });
-
-    // 2. Count pending applications for this district
-    const pendingCount = storedApplications.filter(
-      (app) =>
-        app.roleType === 'district_admin' &&
-        (app.status.toLowerCase() === 'pending' || app.status.toLowerCase() === 'under_review' || app.status.toLowerCase() === 'under review') &&
-        (app.district || '').trim().toLowerCase() === cleanDistrict
-    ).length;
-
-    if (activeAdmin) {
-      return {
-        isVacant: false,
-        activeAdmin,
-        pendingCount,
-        message: `${districtName} জেলায় ইতোমধ্যে একজন অনুমোদিত ও সক্রিয় জেলা অ্যাডমিন (${activeAdmin.fullName} - আইডি: ${activeAdmin.permanentMemberId || activeAdmin.id}) দায়িত্ব পালন করছেন। নতুন অ্যাডমিন নিয়োগের জন্য আসনটি বর্তমানে খালি নেই।`
+  const logApplicationAudit = useCallback(
+    (
+      action: string,
+      applicationId: string,
+      applicantName?: string,
+      position?: string,
+      reasonOrNote?: string
+    ) => {
+      if (!isSuperAdminAuthorized) return;
+      const nowIso = new Date().toISOString();
+      const newLog: ApplicationAuditLog = {
+        id: `AUD-APP-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        superAdminId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
+        superAdminName: currentUser?.fullName || 'Super Admin',
+        applicationId,
+        applicantName: applicantName || 'Applicant',
+        appliedPosition: position || 'Responsible Position',
+        action,
+        date: nowIso.slice(0, 10),
+        time: new Date().toTimeString().slice(0, 8),
+        reasonOrNote: reasonOrNote || `Action '${action}' executed`,
+        createdAt: nowIso
       };
-    }
-
-    return {
-      isVacant: true,
-      pendingCount,
-      message: `${districtName} জেলায় জেলা অ্যাডমিনের পদটি বর্তমানে খালি (Vacant) রয়েছে। আবেদন গ্রহণ করা হচ্ছে।`
-    };
-  };
-
-  const checkUpazilaOfficerVacancy = (districtName: string, upazilaName: string) => {
-    if (!upazilaName) {
-      return { isVacant: true, pendingCount: 0, message: 'উপজেলা নির্বাচন করুন।' };
-    }
-
-    const cleanDistrict = (districtName || '').trim().toLowerCase();
-    const cleanUpazila = upazilaName.trim().toLowerCase();
-
-    const activeOfficer = allUsers.find((u) => {
-      const isActive = u.accountStatus === 'active';
-      const hasOpsRole = u.roles?.includes('upazila_admin') || u.primaryRole === 'upazila_admin';
-      const userUpazila = (u.mandatoryAddress?.upazila || '').trim().toLowerCase();
-      const userDistrict = (u.mandatoryAddress?.district || '').trim().toLowerCase();
-      return isActive && hasOpsRole && userUpazila === cleanUpazila && (!cleanDistrict || userDistrict === cleanDistrict);
-    });
-
-    const pendingCount = storedApplications.filter(
-      (app) =>
-        app.roleType === 'upazila_admin' &&
-        (app.status.toLowerCase() === 'pending' || app.status.toLowerCase() === 'under_review' || app.status.toLowerCase() === 'under review') &&
-        (app.upazila || '').trim().toLowerCase() === cleanUpazila
-    ).length;
-
-    if (activeOfficer) {
-      return {
-        isVacant: false,
-        activeOfficer,
-        pendingCount,
-        message: `${upazilaName} উপজেলায় ইতোমধ্যে একজন অনুমোদিত ও সক্রিয় উপজেলা অ্যাডমিন / অপারেশনাল অফিসার (${activeOfficer.fullName} - আইডি: ${activeOfficer.permanentMemberId || activeOfficer.id}) দায়িত্ব পালন করছেন। নতুন অফিসারের জন্য আসনটি বর্তমানে খালি নেই।`
-      };
-    }
-
-    return {
-      isVacant: true,
-      pendingCount,
-      message: `${upazilaName} উপজেলায় উপজেলা অ্যাডমিন / অপারেশনাল অফিসারের পদটি বর্তমানে খালি (Vacant) রয়েছে। আবেদন গ্রহণ করা হচ্ছে।`
-    };
-  };
-
-  const getDeliveryMenCountForArea = (districtName: string, upazilaName?: string) => {
-    const cleanDistrict = (districtName || '').trim().toLowerCase();
-    const cleanUpazila = (upazilaName || '').trim().toLowerCase();
-
-    const activeCount = allUsers.filter((u) => {
-      const isActive = u.accountStatus === 'active';
-      const isRider = u.roles?.includes('delivery_rider') || u.primaryRole === 'delivery_rider';
-      const userDistrict = (u.mandatoryAddress?.district || '').trim().toLowerCase();
-      const userUpazila = (u.mandatoryAddress?.upazila || '').trim().toLowerCase();
-
-      if (!isActive || !isRider) return false;
-      if (cleanUpazila) {
-        return userUpazila === cleanUpazila;
-      }
-      return userDistrict === cleanDistrict;
-    }).length;
-
-    const pendingCount = storedApplications.filter((app) => {
-      if (app.roleType !== 'delivery_rider') return false;
-      const st = app.status.toLowerCase();
-      if (st !== 'pending' && st !== 'under_review' && st !== 'under review') return false;
-      if (cleanUpazila) {
-        return (app.upazila || '').trim().toLowerCase() === cleanUpazila;
-      }
-      return (app.district || '').trim().toLowerCase() === cleanDistrict;
-    }).length;
-
-    return { activeCount, pendingCount };
-  };
+      setAuditLogs((prev) => [newLog, ...prev]);
+    },
+    [isSuperAdminAuthorized, currentUser?.id, currentUser?.fullName]
+  );
 
   // =========================================================================
-  // 2. SUBMISSION LOGIC (Public / Applicant Portal)
+  // 1. VACANCY & AREA QUOTA QUERIES
+  // =========================================================================
+
+  const checkDivisionalAdminVacancy = useCallback(
+    (divisionName: string) => {
+      if (!divisionName) {
+        return { isVacant: true, activeCount: 0, pendingCount: 0, message: 'বিভাগ নির্বাচন করুন।' };
+      }
+      const cleanDiv = divisionName.trim().toLowerCase();
+      const activeCount = allUsers.filter((u) => {
+        if (u.accountStatus !== 'active') return false;
+        const prim = normalizeUserRole(u.primaryRole);
+        if (prim !== 'divisional_admin' && !(u.roles || []).some((r) => normalizeUserRole(r) === 'divisional_admin')) {
+          return false;
+        }
+        const div = (u.mandatoryAddress?.division || '').trim().toLowerCase();
+        return div === cleanDiv;
+      }).length;
+
+      const pendingCount = storedApplications.filter(
+        (a) =>
+          normalizeApplicationRoleType(a.roleType) === 'divisional_admin' &&
+          (a.status.toLowerCase() === 'pending' || a.status.toLowerCase().includes('review')) &&
+          (a.division || '').trim().toLowerCase() === cleanDiv
+      ).length;
+
+      return {
+        isVacant: true,
+        activeCount,
+        pendingCount,
+        message: `${divisionName} বিভাগে বর্তমানে ${activeCount} জন সক্রিয় বিভাগীয় অ্যাডমিন দায়িত্ব পালন করছেন। আবেদন গ্রহণ করা হচ্ছে।`
+      };
+    },
+    [allUsers, storedApplications]
+  );
+
+  const checkDistrictAdminVacancy = useCallback(
+    (districtName: string) => {
+      if (!districtName) {
+        return { isVacant: true, pendingCount: 0, message: 'জেলা নির্বাচন করুন।' };
+      }
+      const cleanDistrict = districtName.trim().toLowerCase();
+
+      const serverRow = vacanciesSummary?.districtQuotas?.find(
+        (d) =>
+          d.districtName.trim().toLowerCase() === cleanDistrict ||
+          d.districtNameEn.trim().toLowerCase() === cleanDistrict ||
+          d.districtId.toLowerCase() === cleanDistrict
+      );
+
+      if (serverRow) {
+        if (serverRow.hasActiveAdmin) {
+          const activeAdmin =
+            allUsers.find((u) => u.id === serverRow.activeAdminId) ||
+            ({
+              id: serverRow.activeAdminId || 'active-district-admin',
+              fullName: serverRow.activeAdminName || 'সক্রিয় জেলা অ্যাডমিন',
+              permanentMemberId: serverRow.activeAdminMemberId,
+              mobileNumber: serverRow.activeAdminMobile || ''
+            } as UserProfile);
+          return {
+            isVacant: false,
+            activeAdmin,
+            pendingCount: serverRow.pendingApplicationsCount,
+            message: `${districtName} জেলায় ইতোমধ্যে একজন অনুমোদিত ও সক্রিয় জেলা অ্যাডমিন (${activeAdmin.fullName}${activeAdmin.permanentMemberId ? ` - আইডি: ${activeAdmin.permanentMemberId}` : ''}) দায়িত্ব পালন করছেন। প্রতি জেলায় সর্বোচ্চ ১ জন জেলা অ্যাডমিন অনুমোদনযোগ্য।`
+          };
+        }
+        return {
+          isVacant: true,
+          pendingCount: serverRow.pendingApplicationsCount,
+          message: `${districtName} জেলায় জেলা অ্যাডমিনের পদটি বর্তমানে খালি (Vacant) রয়েছে। আবেদন গ্রহণ করা হচ্ছে।`
+        };
+      }
+
+      const activeAdmin = allUsers.find((u) => {
+        const isActive = u.accountStatus === 'active';
+        const hasAdminRole =
+          normalizeUserRole(u.primaryRole) === 'district_admin' ||
+          u.roles?.some((r) => normalizeUserRole(r) === 'district_admin');
+        const userDistrict = (u.mandatoryAddress?.district || '').trim().toLowerCase();
+        return isActive && hasAdminRole && userDistrict === cleanDistrict;
+      });
+
+      const pendingCount = storedApplications.filter(
+        (app) =>
+          normalizeApplicationRoleType(app.roleType) === 'district_admin' &&
+          (app.status.toLowerCase() === 'pending' || app.status.toLowerCase().includes('review')) &&
+          (app.district || '').trim().toLowerCase() === cleanDistrict
+      ).length;
+
+      if (activeAdmin) {
+        return {
+          isVacant: false,
+          activeAdmin,
+          pendingCount,
+          message: `${districtName} জেলায় ইতোমধ্যে একজন অনুমোদিত ও সক্রিয় জেলা অ্যাডমিন (${activeAdmin.fullName}) দায়িত্ব পালন করছেন। আসনটি বর্তমানে খালি নেই।`
+        };
+      }
+
+      return {
+        isVacant: true,
+        pendingCount,
+        message: `${districtName} জেলায় জেলা অ্যাডমিনের পদটি বর্তমানে খালি (Vacant) রয়েছে। আবেদন গ্রহণ করা হচ্ছে।`
+      };
+    },
+    [vacanciesSummary, allUsers, storedApplications]
+  );
+
+  const checkUpazilaOfficerVacancy = useCallback(
+    (districtName: string, upazilaName: string) => {
+      if (!upazilaName) {
+        return { isVacant: true, pendingCount: 0, message: 'উপজেলা নির্বাচন করুন।' };
+      }
+      const cleanDistrict = (districtName || '').trim().toLowerCase();
+      const cleanUpazila = upazilaName.trim().toLowerCase();
+
+      const serverRow = vacanciesSummary?.upazilaQuotas?.find(
+        (u) =>
+          (u.upazilaName.trim().toLowerCase() === cleanUpazila ||
+            u.upazilaNameEn.trim().toLowerCase() === cleanUpazila ||
+            u.upazilaId.toLowerCase() === cleanUpazila) &&
+          (!cleanDistrict ||
+            u.districtName.trim().toLowerCase() === cleanDistrict ||
+            u.districtId.toLowerCase() === cleanDistrict)
+      );
+
+      if (serverRow) {
+        if (serverRow.hasActiveOfficer) {
+          const activeOfficer =
+            allUsers.find((u) => u.id === serverRow.activeOfficerId) ||
+            ({
+              id: serverRow.activeOfficerId || 'active-upazila-admin',
+              fullName: serverRow.activeOfficerName || 'সক্রিয় উপজেলা অ্যাডমিন',
+              permanentMemberId: serverRow.activeOfficerMemberId,
+              mobileNumber: serverRow.activeOfficerMobile || ''
+            } as UserProfile);
+          return {
+            isVacant: false,
+            activeOfficer,
+            pendingCount: serverRow.pendingApplicationsCount,
+            message: `${upazilaName} উপজেলায় ইতোমধ্যে একজন অনুমোদিত ও সক্রিয় উপজেলা অ্যাডমিন / অপারেশনাল অফিসার (${activeOfficer.fullName}) দায়িত্ব পালন করছেন। প্রতি উপজেলায় সর্বোচ্চ ১ জন অফিসার অনুমোদনযোগ্য।`
+          };
+        }
+        return {
+          isVacant: true,
+          pendingCount: serverRow.pendingApplicationsCount,
+          message: `${upazilaName} উপজেলায় উপজেলা অ্যাডমিন / অপারেশনাল অফিসারের পদটি বর্তমানে খালি (Vacant) রয়েছে।`
+        };
+      }
+
+      const activeOfficer = allUsers.find((u) => {
+        const isActive = u.accountStatus === 'active';
+        const hasOpsRole =
+          normalizeUserRole(u.primaryRole) === 'upazila_admin' ||
+          u.roles?.some((r) => normalizeUserRole(r) === 'upazila_admin');
+        const userUpazila = (u.mandatoryAddress?.upazila || '').trim().toLowerCase();
+        const userDistrict = (u.mandatoryAddress?.district || '').trim().toLowerCase();
+        return (
+          isActive &&
+          hasOpsRole &&
+          !isScopedDeliveryAdmin(u) &&
+          userUpazila === cleanUpazila &&
+          (!cleanDistrict || userDistrict === cleanDistrict)
+        );
+      });
+
+      const pendingCount = storedApplications.filter(
+        (app) =>
+          normalizeApplicationRoleType(app.roleType) === 'upazila_admin' &&
+          (app.status.toLowerCase() === 'pending' || app.status.toLowerCase().includes('review')) &&
+          (app.upazila || '').trim().toLowerCase() === cleanUpazila
+      ).length;
+
+      if (activeOfficer) {
+        return {
+          isVacant: false,
+          activeOfficer,
+          pendingCount,
+          message: `${upazilaName} উপজেলায় ইতোমধ্যে একজন সক্রিয় উপজেলা অ্যাডমিন / অপারেশনাল অফিসার (${activeOfficer.fullName}) দায়িত্ব পালন করছেন।`
+        };
+      }
+
+      return {
+        isVacant: true,
+        pendingCount,
+        message: `${upazilaName} উপজেলায় উপজেলা অ্যাডমিন / অপারেশনাল অফিসারের পদটি বর্তমানে খালি (Vacant) রয়েছে।`
+      };
+    },
+    [vacanciesSummary, allUsers, storedApplications]
+  );
+
+  const checkDeliveryAdminVacancy = useCallback(
+    (districtName: string, upazilaOrZone: string) => {
+      if (!upazilaOrZone) {
+        return { isVacant: true, pendingCount: 0, message: 'ডেলিভারি জোন / উপজেলা নির্বাচন করুন।' };
+      }
+      const cleanDistrict = (districtName || '').trim().toLowerCase();
+      const cleanTarget = upazilaOrZone.trim().toLowerCase();
+
+      const serverRow = vacanciesSummary?.upazilaQuotas?.find(
+        (u) =>
+          (u.upazilaName.trim().toLowerCase() === cleanTarget ||
+            u.upazilaNameEn.trim().toLowerCase() === cleanTarget ||
+            u.zoneId.toLowerCase() === cleanTarget ||
+            u.upazilaId.toLowerCase() === cleanTarget) &&
+          (!cleanDistrict ||
+            u.districtName.trim().toLowerCase() === cleanDistrict ||
+            u.districtId.toLowerCase() === cleanDistrict)
+      );
+
+      if (serverRow) {
+        if (serverRow.hasActiveDeliveryAdmin) {
+          const activeDeliveryAdmin =
+            allUsers.find((u) => u.id === serverRow.activeDeliveryAdminId) ||
+            ({
+              id: serverRow.activeDeliveryAdminId || 'active-delivery-admin',
+              fullName: serverRow.activeDeliveryAdminName || 'সক্রিয় ডেলিভারি অ্যাডমিন',
+              permanentMemberId: serverRow.activeDeliveryAdminMemberId,
+              mobileNumber: serverRow.activeDeliveryAdminMobile || ''
+            } as UserProfile);
+          return {
+            isVacant: false,
+            activeDeliveryAdmin,
+            pendingCount: serverRow.pendingDeliveryAdminCount,
+            message: `${upazilaOrZone} ডেলিভারি জোনে ইতোমধ্যে একজন সক্রিয় ডেলিভারি অ্যাডমিন (${activeDeliveryAdmin.fullName}) দায়িত্ব পালন করছেন। প্রতি ডেলিভারি জোনে সর্বোচ্চ ১ জন ডেলিভারি অ্যাডমিন অনুমোদনযোগ্য।`
+          };
+        }
+        return {
+          isVacant: true,
+          pendingCount: serverRow.pendingDeliveryAdminCount,
+          message: `${upazilaOrZone} ডেলিভারি জোনে ডেলিভারি অ্যাডমিনের আসনটি খালি (Vacant) রয়েছে।`
+        };
+      }
+
+      const activeDeliveryAdmin = allUsers.find((u) => {
+        if (u.accountStatus !== 'active' || !isScopedDeliveryAdmin(u)) return false;
+        const userUpazila = (u.mandatoryAddress?.upazila || '').trim().toLowerCase();
+        const userZoneId = (u.zoneId || u.territoryAssignment?.zoneId || '').trim().toLowerCase();
+        return userUpazila === cleanTarget || userZoneId === cleanTarget;
+      });
+
+      const pendingCount = storedApplications.filter(
+        (app) =>
+          normalizeApplicationRoleType(app.roleType) === 'delivery_admin' &&
+          (app.status.toLowerCase() === 'pending' || app.status.toLowerCase().includes('review')) &&
+          ((app.upazila || '').trim().toLowerCase() === cleanTarget ||
+            (app.zoneId || '').trim().toLowerCase() === cleanTarget)
+      ).length;
+
+      if (activeDeliveryAdmin) {
+        return {
+          isVacant: false,
+          activeDeliveryAdmin,
+          pendingCount,
+          message: `${upazilaOrZone} ডেলিভারি জোনে ইতোমধ্যে একজন সক্রিয় ডেলিভারি অ্যাডমিন (${activeDeliveryAdmin.fullName}) নিযুক্ত আছেন।`
+        };
+      }
+
+      return {
+        isVacant: true,
+        pendingCount,
+        message: `${upazilaOrZone} ডেলিভারি জোনে ডেলিভারি অ্যাডমিনের আসনটি খালি (Vacant) রয়েছে।`
+      };
+    },
+    [vacanciesSummary, allUsers, storedApplications]
+  );
+
+  const getDeliveryMenCountForArea = useCallback(
+    (districtName: string, upazilaName?: string) => {
+      const cleanDistrict = (districtName || '').trim().toLowerCase();
+      const cleanUpazila = (upazilaName || '').trim().toLowerCase();
+
+      const activeCount = allUsers.filter((u) => {
+        const isActive = u.accountStatus === 'active';
+        const isRider =
+          normalizeUserRole(u.primaryRole) === 'delivery_rider' ||
+          u.roles?.some((r) => normalizeUserRole(r) === 'delivery_rider');
+        const userDistrict = (u.mandatoryAddress?.district || '').trim().toLowerCase();
+        const userUpazila = (u.mandatoryAddress?.upazila || '').trim().toLowerCase();
+        if (!isActive || !isRider) return false;
+        if (cleanUpazila) return userUpazila === cleanUpazila;
+        return userDistrict === cleanDistrict;
+      }).length;
+
+      const pendingCount = storedApplications.filter((app) => {
+        if (normalizeApplicationRoleType(app.roleType) !== 'delivery_rider') return false;
+        const st = app.status.toLowerCase();
+        if (st !== 'pending' && !st.includes('review')) return false;
+        if (cleanUpazila) return (app.upazila || '').trim().toLowerCase() === cleanUpazila;
+        return (app.district || '').trim().toLowerCase() === cleanDistrict;
+      }).length;
+
+      return { activeCount, pendingCount };
+    },
+    [allUsers, storedApplications]
+  );
+
+  // =========================================================================
+  // 2. SUBMISSION, PUBLIC TRACKING & CREDENTIAL SETUP
   // =========================================================================
 
   const submitRoleApplication = async (
     data: Omit<RoleApplication, 'id' | 'trackingNumber' | 'status' | 'createdAt' | 'updatedAt'>
-  ): Promise<{ success: boolean; application?: RoleApplication; trackingNumber?: string; message: string }> => {
+  ): Promise<{
+    success: boolean;
+    application?: RoleApplication;
+    trackingNumber?: string;
+    message: string;
+  }> => {
     try {
-      // 1. Validation for Role Rules & Area Availability
-      if (data.roleType === 'district_admin') {
-        const vacancy = checkDistrictAdminVacancy(data.district);
-        if (!vacancy.isVacant) {
-          return {
-            success: false,
-            message: `আবেদন ব্যর্থ: ${data.district} জেলায় ইতোমধ্যে একজন সক্রিয় জেলা অ্যাডমিন নিয়োজিত রয়েছেন। এক জেলায় একাধিক জেলা অ্যাডমিন নিযুক্ত করা সম্ভব নয়।`
-          };
-        }
-      } else if (data.roleType === 'upazila_admin') {
-        if (!data.upazila) {
-          return { success: false, message: 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার আবেদনের জন্য উপজেলা নির্বাচন আবশ্যক।' };
-        }
-        const vacancy = checkUpazilaOfficerVacancy(data.district, data.upazila);
-        if (!vacancy.isVacant) {
-          return {
-            success: false,
-            message: `আবেদন ব্যর্থ: ${data.upazila} উপজেলায় ইতোমধ্যে একজন সক্রিয় উপজেলা অ্যাডমিন / অপারেশনাল অফিসার নিয়োজিত রয়েছেন। এক উপজেলায় একাধিক অফিসার নিযুক্ত করা সম্ভব নয়।`
-          };
-        }
-      }
-
-      // 2. Check for duplicate pending application for the same mobile and role
-      const cleanMobile = data.mobileNumber.trim().replace(/\D/g, '');
-      const existingPending = storedApplications.find(
-        (app) =>
-          app.roleType === data.roleType &&
-          (app.status.toLowerCase() === 'pending' || app.status.toLowerCase().includes('review')) &&
-          app.mobileNumber.trim().replace(/\D/g, '') === cleanMobile
-      );
-
-      if (existingPending) {
+      const res = await fetch('/api/applications/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
         return {
           success: false,
-          message: `মোবাইল নম্বর ${data.mobileNumber} দিয়ে ইতোমধ্যেই এই পদের একটি আবেদন জমা রয়েছে (ট্র্যাকিং আইডি: ${existingPending.trackingNumber})। দয়া করে স্ট্যাটাস চেক করুন।`
+          message: json?.message || json?.error || 'আবেদন জমা দিতে সমস্যা হয়েছে।'
         };
       }
 
-      // 3. Generate IDs
-      const prefix =
-        data.roleType === 'divisional_admin'
-          ? 'APP-DIV'
-          : data.roleType === 'district_admin'
-          ? 'APP-DTA'
-          : data.roleType === 'upazila_admin'
-          ? 'APP-UPZ'
-          : 'APP-RDR';
-      const timestampPart = Date.now().toString().slice(-6);
-      const trackingNumber = `${prefix}-${timestampPart}`;
-      const applicationId = `APP-${String(storedApplications.length + 101).padStart(6, '0')}`;
-
-      const appliedPosition =
-        data.roleType === 'divisional_admin'
-          ? 'Divisional Admin'
-          : data.roleType === 'district_admin'
-          ? 'District Admin'
-          : data.roleType === 'upazila_admin'
-          ? 'Upazila Admin / Operational Officer'
-          : 'Delivery Rider';
-
-      const nowIso = new Date().toISOString();
-
-      const newApp: RoleApplication = {
-        ...data,
-        id: applicationId,
-        applicationId,
-        trackingNumber,
-        appliedPosition,
-        applicantName: data.fullName,
-        status: 'Pending',
-        adminNotes: '',
-        internalNotes: [],
-        history: [
-          {
-            id: `HIST-${Date.now()}`,
-            action: 'Application Submitted',
-            actorId: 'public_portal',
-            actorName: data.fullName,
-            timestamp: nowIso,
-            note: 'Application submitted via public role application portal'
-          }
-        ],
-        applicationDate: nowIso.slice(0, 10),
-        createdAt: nowIso,
-        updatedAt: nowIso
-      };
-
-      setStoredApplications((prev) => [newApp, ...prev]);
-
-      // 4. Notification EXCLUSIVELY to Super Admin
-      sendNotification(
-        FIXED_SUPER_ADMIN_ID,
-        `New ${appliedPosition} Application Received`,
-        `Application ID: ${applicationId}. Applicant: ${data.fullName}, Position: ${appliedPosition}, Location: ${data.district}${data.upazila ? ', ' + data.upazila : ''}. Visible in Super Admin Dashboard.`,
-        'in_app',
-        { applicationId, trackingNumber, position: appliedPosition, district: data.district }
-      );
-
-      // 5. Record Audit Log
-      logApplicationAudit(
-        'Application Submitted',
-        applicationId,
-        data.fullName,
-        appliedPosition,
-        `New application submitted via public portal for location: ${data.district}${data.upazila ? ', ' + data.upazila : ''}.`
-      );
-
+      await refreshApplicationsData();
       addToast({
         title: 'আবেদন সফলভাবে জমা হয়েছে!',
-        message: `আপনার ${
-          data.roleType === 'divisional_admin'
-            ? 'বিভাগীয় অ্যাডমিন'
-            : data.roleType === 'district_admin'
-            ? 'জেলা অ্যাডমিন'
-            : data.roleType === 'upazila_admin'
-            ? 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার'
-            : 'ডেলিভারি রাইডার'
-        } আবেদন গৃহীত হয়েছে। ট্র্যাকিং আইডি: ${trackingNumber}`,
+        message: `ট্র্যাকিং আইডি: ${json.trackingNumber} — আপনার আবেদনটি 'Pending' অবস্থায় সুপার অ্যাডমিনের পর্যালোচনার জন্য পাঠানো হয়েছে।`,
         type: 'success'
       });
 
       return {
         success: true,
-        application: newApp,
-        trackingNumber,
-        message: `আপনার আবেদন সফলভাবে গৃহীত হয়েছে। আপনার ট্র্যাকিং আইডি: ${trackingNumber} (Application ID: ${applicationId})। কর্তৃপক্ষ যাচাই-বাছাই শেষে অনুমোদন প্রদান করবেন।`
+        application: json.application as RoleApplication,
+        trackingNumber: json.trackingNumber as string,
+        message: json.message as string
       };
     } catch (err: any) {
-      console.error('Failed to submit role application:', err);
-      return { success: false, message: err?.message || 'আবেদন জমা দিতে সমস্যা হয়েছে।' };
+      return {
+        success: false,
+        message: err?.message || 'সার্ভারে আবেদন জমা দিতে সমস্যা হয়েছে।'
+      };
     }
   };
 
-  // Status tracker lookup (applicant safe lookup for single record)
-  const getApplicationByTracking = (trackingNumberOrMobile: string): RoleApplication | undefined => {
-    if (!trackingNumberOrMobile || !trackingNumberOrMobile.trim()) return undefined;
-    const clean = trackingNumberOrMobile.trim().toLowerCase();
-    const cleanDigits = clean.replace(/\D/g, '');
+  const trackApplicationPublic = useCallback(async (trackingNumberOrMobile: string) => {
+    const clean = (trackingNumberOrMobile || '').trim();
+    if (!clean) {
+      return { success: false, message: 'ট্র্যাকিং আইডি বা মোবাইল নম্বর প্রদান করুন।' };
+    }
+    try {
+      const res = await fetch(`/api/applications/track?query=${encodeURIComponent(clean)}`);
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        return {
+          success: false,
+          message: json?.message || 'কোনো আবেদন খুঁজে পাওয়া যায়নি।'
+        };
+      }
+      return { success: true, data: json.data as PublicApplicationTrackingView };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'আবেদন ট্র্যাক করতে ব্যর্থ হয়েছে।' };
+    }
+  }, []);
 
-    return storedApplications.find((app) => {
-      if (app.trackingNumber.toLowerCase() === clean) return true;
-      if (app.id.toLowerCase() === clean) return true;
-      if (app.applicationId && app.applicationId.toLowerCase() === clean) return true;
-      if (cleanDigits && app.mobileNumber.replace(/\D/g, '') === cleanDigits) return true;
-      if (app.nationalId && app.nationalId.toLowerCase() === clean) return true;
-      return false;
-    });
-  };
+  const getApplicationByTracking = useCallback(
+    (trackingNumberOrMobile: string): RoleApplication | undefined => {
+      if (!trackingNumberOrMobile || !trackingNumberOrMobile.trim()) return undefined;
+      const clean = trackingNumberOrMobile.trim().toLowerCase();
+      const cleanDigits = clean.replace(/\D/g, '');
+      return storedApplications.find((app) => {
+        if (app.trackingNumber.toLowerCase() === clean) return true;
+        if (app.id.toLowerCase() === clean) return true;
+        if (app.applicationId && app.applicationId.toLowerCase() === clean) return true;
+        if (cleanDigits && app.mobileNumber.replace(/\D/g, '') === cleanDigits) return true;
+        return false;
+      });
+    },
+    [storedApplications]
+  );
 
-  const getApplicationsByMobile = (mobile: string): RoleApplication[] => {
-    if (!mobile) return [];
-    const cleanDigits = mobile.trim().replace(/\D/g, '');
-    return storedApplications.filter((app) => app.mobileNumber.replace(/\D/g, '').includes(cleanDigits));
-  };
+  const getApplicationsByMobile = useCallback(
+    (mobile: string): RoleApplication[] => {
+      if (!mobile) return [];
+      const cleanDigits = mobile.trim().replace(/\D/g, '');
+      return storedApplications.filter((app) => app.mobileNumber.replace(/\D/g, '').includes(cleanDigits));
+    },
+    [storedApplications]
+  );
+
+  const requestCredentialSetup = useCallback(
+    async (params: { trackingNumber?: string; applicationId?: string; mobileNumber: string; otp: string }) => {
+      try {
+        const res = await fetch('/api/auth/request-credential-setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params)
+        });
+        const json = await res.json();
+        return {
+          success: Boolean(res.ok && json?.success),
+          setupToken: json?.setupToken as string | undefined,
+          message: json?.message || 'টোকেন অনুরোধ ব্যর্থ হয়েছে।'
+        };
+      } catch (err: any) {
+        return { success: false, message: err?.message || 'নেটওয়ার্ক ত্রুটি।' };
+      }
+    },
+    []
+  );
+
+  const completePasswordSetup = useCallback(
+    async (params: { setupToken: string; newPassword: string }) => {
+      try {
+        const res = await fetch('/api/auth/complete-password-setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params)
+        });
+        const json = await res.json();
+        return {
+          success: Boolean(res.ok && json?.success),
+          message: json?.message || 'পাসওয়ার্ড সেট করতে সমস্যা হয়েছে।'
+        };
+      } catch (err: any) {
+        return { success: false, message: err?.message || 'নেটওয়ার্ক ত্রুটি।' };
+      }
+    },
+    []
+  );
 
   // =========================================================================
-  // 3. SUPER ADMIN EXCLUSIVE ACTIONS (With Strict RBAC & Audit Trail)
+  // 3. SUPER ADMIN EXCLUSIVE MANAGEMENT ACTIONS (Backend Authoritative)
   // =========================================================================
 
-  const putUnderReview = async (applicationId: string, notes?: string): Promise<{ success: boolean; message: string }> => {
+  const runSuperAdminAction = async (
+    applicationId: string,
+    payloadBody: Record<string, unknown>,
+    toastTitle?: string
+  ) => {
     if (!isSuperAdminAuthorized) {
-      return { success: false, message: '403 Forbidden: Only Super Admin can manage applications.' };
+      return { success: false, message: '403 Forbidden: শুধুমাত্র সুপার অ্যাডমিন আবেদন পরিচালনা ও অনুমোদন করতে পারেন।' };
     }
+    try {
+      const res = await fetch(`/api/applications/${encodeURIComponent(applicationId)}/action`, {
+        method: 'POST',
+        headers: buildSuperAdminHeaders(),
+        body: JSON.stringify(payloadBody)
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        return { success: false, message: json?.message || 'কার্যক্রম সম্পন্ন করতে ব্যর্থ হয়েছে।' };
+      }
 
-    const app = storedApplications.find((a) => a.id === applicationId || a.applicationId === applicationId || a.trackingNumber === applicationId);
-    if (!app) return { success: false, message: 'আবেদন পাওয়া যায়নি।' };
-
-    const nowIso = new Date().toISOString();
-
-    setStoredApplications((prev) =>
-      prev.map((a) =>
-        a.id === app.id
-          ? {
-              ...a,
-              status: 'Under Review',
-              adminNotes: notes ? (a.adminNotes ? `${a.adminNotes}\n${notes}` : notes) : a.adminNotes,
-              reviewedBy: `${currentUser?.fullName || 'Super Admin'} (Super Admin)`,
-              reviewedByUserId: currentUser?.id,
-              reviewedByUserName: currentUser?.fullName,
-              reviewDate: nowIso.slice(0, 10),
-              reviewedAt: nowIso,
-              updatedAt: nowIso,
-              history: [
-                ...(a.history || []),
-                {
-                  id: `HIST-${Date.now()}`,
-                  action: 'Application Reviewed',
-                  actorId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
-                  actorName: currentUser?.fullName || 'Super Admin',
-                  timestamp: nowIso,
-                  note: notes || 'Put under review'
-                }
-              ]
-            }
-          : a
-      )
-    );
-
-    logApplicationAudit(
-      'Application Reviewed',
-      app.applicationId || app.id,
-      app.fullName,
-      app.appliedPosition,
-      notes || 'Put under active review by Super Admin.'
-    );
-
-    addToast({
-      title: 'আবেদন পর্যালোচনা তালিকায় রাখা হয়েছে',
-      message: `ট্র্যাকিং আইডি: ${app.trackingNumber} এখন পর্যালোচনায় রয়েছে।`,
-      type: 'info'
-    });
-
-    return { success: true, message: 'আবেদন সফলভাবে পর্যালোচনা তালিকায় যুক্ত করা হয়েছে।' };
+      await refreshApplicationsData();
+      if (payloadBody.action === 'approve') {
+        await refreshAllUsersForSuperAdmin();
+      }
+      if (toastTitle) {
+        addToast({
+          title: toastTitle,
+          message: json.message || toastTitle,
+          type: payloadBody.action === 'reject' ? 'warning' : 'success'
+        });
+      }
+      return {
+        success: true,
+        user: json.user as UserProfile | undefined,
+        roleId: (json.assignedRoleUniqueId || json.roleId) as string | undefined,
+        assignedRoleUniqueId: (json.assignedRoleUniqueId || json.roleId) as string | undefined,
+        message: json.message as string
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।' };
+    }
   };
 
-  const requestApplicantInfo = async (applicationId: string, infoRequestText: string): Promise<{ success: boolean; message: string }> => {
-    if (!isSuperAdminAuthorized) {
-      return { success: false, message: '403 Forbidden: Only Super Admin can request applicant information.' };
-    }
-
-    const app = storedApplications.find((a) => a.id === applicationId || a.applicationId === applicationId || a.trackingNumber === applicationId);
-    if (!app) return { success: false, message: 'আবেদন পাওয়া যায়নি।' };
-
-    const nowIso = new Date().toISOString();
-
-    setStoredApplications((prev) =>
-      prev.map((a) =>
-        a.id === app.id
-          ? {
-              ...a,
-              status: 'Under Review',
-              internalNotes: [
-                ...(a.internalNotes || []),
-                {
-                  id: `NOTE-${Date.now()}`,
-                  authorId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
-                  authorName: currentUser?.fullName || 'Super Admin',
-                  text: `[Applicant Info Request]: ${infoRequestText}`,
-                  createdAt: nowIso,
-                  isInfoRequest: true
-                }
-              ],
-              history: [
-                ...(a.history || []),
-                {
-                  id: `HIST-${Date.now()}`,
-                  action: 'Information Requested',
-                  actorId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
-                  actorName: currentUser?.fullName || 'Super Admin',
-                  timestamp: nowIso,
-                  note: infoRequestText
-                }
-              ],
-              updatedAt: nowIso
-            }
-          : a
-      )
+  const putUnderReview = async (applicationId: string, notes?: string) =>
+    runSuperAdminAction(
+      applicationId,
+      { action: 'under_review', note: notes },
+      'আবেদন পর্যালোচনা তালিকায় রাখা হয়েছে'
     );
 
-    logApplicationAudit(
-      'Information Requested',
-      app.applicationId || app.id,
-      app.fullName,
-      app.appliedPosition,
-      infoRequestText
-    );
+  const requestApplicantInfo = async (applicationId: string, infoRequestText: string) =>
+    runSuperAdminAction(applicationId, { action: 'request_info', requestedInfoText: infoRequestText });
 
-    return { success: true, message: 'আবেদনকারীর নিকট প্রয়োজনীয় অতিরিক্ত তথ্যের অনুরোধ নথিভুক্ত হয়েছে।' };
-  };
+  const addInternalNote = async (applicationId: string, noteText: string) =>
+    runSuperAdminAction(applicationId, { action: 'add_internal_note', note: noteText });
 
-  const addInternalNote = async (applicationId: string, noteText: string): Promise<{ success: boolean; message: string }> => {
-    if (!isSuperAdminAuthorized) {
-      return { success: false, message: '403 Forbidden: Only Super Admin can add internal notes.' };
-    }
+  const rejectApplication = async (applicationId: string, reason: string) =>
+    runSuperAdminAction(applicationId, { action: 'reject', reason }, 'আবেদন বাতিল করা হয়েছে');
 
-    const app = storedApplications.find((a) => a.id === applicationId || a.applicationId === applicationId || a.trackingNumber === applicationId);
-    if (!app) return { success: false, message: 'আবেদন পাওয়া যায়নি।' };
+  const cancelApplication = async (applicationId: string, reason?: string) =>
+    runSuperAdminAction(applicationId, { action: 'cancel', reason });
 
-    const nowIso = new Date().toISOString();
+  const approveApplication = async (applicationId: string) =>
+    runSuperAdminAction(applicationId, { action: 'approve' }, 'আবেদন অনুমোদিত হয়েছে!');
 
-    setStoredApplications((prev) =>
-      prev.map((a) =>
-        a.id === app.id
-          ? {
-              ...a,
-              internalNotes: [
-                ...(a.internalNotes || []),
-                {
-                  id: `NOTE-${Date.now()}`,
-                  authorId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
-                  authorName: currentUser?.fullName || 'Super Admin',
-                  text: noteText,
-                  createdAt: nowIso
-                }
-              ],
-              updatedAt: nowIso
-            }
-          : a
-      )
-    );
-
-    logApplicationAudit(
-      'Internal Note Added',
-      app.applicationId || app.id,
-      app.fullName,
-      app.appliedPosition,
-      noteText
-    );
-
-    return { success: true, message: 'অভ্যন্তরীণ নোট সফলভাবে সংরক্ষণ করা হয়েছে।' };
-  };
-
-  const rejectApplication = async (applicationId: string, reason: string): Promise<{ success: boolean; message: string }> => {
-    if (!isSuperAdminAuthorized) {
-      return { success: false, message: '403 Forbidden: Only Super Admin can reject applications.' };
-    }
-
-    const app = storedApplications.find((a) => a.id === applicationId || a.applicationId === applicationId || a.trackingNumber === applicationId);
-    if (!app) return { success: false, message: 'আবেদন পাওয়া যায়নি।' };
-
-    const nowIso = new Date().toISOString();
-
-    setStoredApplications((prev) =>
-      prev.map((a) =>
-        a.id === app.id
-          ? {
-              ...a,
-              status: 'Rejected',
-              rejectionReason: reason || 'যোগ্যতা বা এলাকার নীতিমালার সাথে সংগতিপূর্ণ না হওয়ায় বাতিল করা হয়েছে।',
-              reviewedBy: `${currentUser?.fullName || 'Super Admin'} (Super Admin)`,
-              reviewedByUserId: currentUser?.id,
-              reviewedByUserName: currentUser?.fullName,
-              reviewDate: nowIso.slice(0, 10),
-              reviewedAt: nowIso,
-              updatedAt: nowIso,
-              history: [
-                ...(a.history || []),
-                {
-                  id: `HIST-${Date.now()}`,
-                  action: 'Application Rejected',
-                  actorId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
-                  actorName: currentUser?.fullName || 'Super Admin',
-                  timestamp: nowIso,
-                  note: reason
-                }
-              ]
-            }
-          : a
-      )
-    );
-
-    logApplicationAudit(
-      'Application Rejected',
-      app.applicationId || app.id,
-      app.fullName,
-      app.appliedPosition,
-      reason || 'Application rejected by Super Admin.'
-    );
-
-    addToast({
-      title: 'আবেদন বাতিল করা হয়েছে',
-      message: `আবেদন ${app.trackingNumber} বাতিল করা হয়েছে।`,
-      type: 'warning'
-    });
-
-    return { success: true, message: 'আবেদন বাতিল করা হয়েছে।' };
-  };
-
-  const cancelApplication = async (applicationId: string, reason?: string): Promise<{ success: boolean; message: string }> => {
-    if (!isSuperAdminAuthorized) {
-      return { success: false, message: '403 Forbidden: Only Super Admin can cancel applications.' };
-    }
-
-    const app = storedApplications.find((a) => a.id === applicationId || a.applicationId === applicationId || a.trackingNumber === applicationId);
-    if (!app) return { success: false, message: 'আবেদন পাওয়া যায়নি।' };
-
-    const nowIso = new Date().toISOString();
-
-    setStoredApplications((prev) =>
-      prev.map((a) =>
-        a.id === app.id
-          ? {
-              ...a,
-              status: 'Cancelled',
-              rejectionReason: reason || 'Cancelled',
-              updatedAt: nowIso,
-              history: [
-                ...(a.history || []),
-                {
-                  id: `HIST-${Date.now()}`,
-                  action: 'Application Cancelled',
-                  actorId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
-                  actorName: currentUser?.fullName || 'Super Admin',
-                  timestamp: nowIso,
-                  note: reason || 'Application cancelled'
-                }
-              ]
-            }
-          : a
-      )
-    );
-
-    logApplicationAudit(
-      'Status Changed',
-      app.applicationId || app.id,
-      app.fullName,
-      app.appliedPosition,
-      reason || 'Application marked as Cancelled by Super Admin.'
-    );
-
-    return { success: true, message: 'আবেদন বাতিল (Cancelled) তালিকায় রাখা হয়েছে।' };
-  };
-
-  const deleteApplication = async (applicationId: string): Promise<{ success: boolean; message: string }> => {
+  const deleteApplication = async (applicationId: string) => {
     if (!isSuperAdminAuthorized) {
       return { success: false, message: '403 Forbidden: Only Super Admin can delete applications.' };
     }
-
-    const app = storedApplications.find((a) => a.id === applicationId || a.applicationId === applicationId);
-    setStoredApplications((prev) => prev.filter((a) => a.id !== applicationId && a.applicationId !== applicationId));
-
-    if (app) {
-      logApplicationAudit(
-        'Application Deleted',
-        app.applicationId || app.id,
-        app.fullName,
-        app.appliedPosition,
-        'Application record deleted by Super Admin'
-      );
-    }
-
-    return { success: true, message: 'আবেদন সফলভাবে মুছে ফেলা হয়েছে।' };
-  };
-
-  const approveApplication = async (
-    applicationId: string
-  ): Promise<{ success: boolean; user?: UserProfile; roleId?: string; message: string }> => {
-    if (!isSuperAdminAuthorized) {
-      return { success: false, message: '403 Forbidden: Only Super Admin can approve applications.' };
-    }
-
-    const app = storedApplications.find((a) => a.id === applicationId || a.applicationId === applicationId || a.trackingNumber === applicationId);
-    if (!app) return { success: false, message: 'আবেদন পাওয়া যায়নি।' };
-
-    // 1. Re-verify area quota rules at the moment of approval
-    if (app.roleType === 'district_admin') {
-      const vacancy = checkDistrictAdminVacancy(app.district);
-      if (!vacancy.isVacant && vacancy.activeAdmin?.id !== app.assignedUserId) {
-        return {
-          success: false,
-          message: `অনুমোদন ব্যর্থ: ${app.district} জেলায় ইতোমধ্যে একজন সক্রিয় জেলা অ্যাডমিন নিযুক্ত রয়েছেন (${vacancy.activeAdmin?.fullName})। প্রথমে বর্তমান অ্যাডমিনকে প্রত্যাহার/স্থগিত করুন।`
-        };
+    try {
+      const res = await fetch(`/api/applications/${encodeURIComponent(applicationId)}`, {
+        method: 'DELETE',
+        headers: buildSuperAdminHeaders()
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        return { success: false, message: json?.message || 'আবেদন মুছে ফেলতে ব্যর্থ হয়েছে।' };
       }
-    } else if (app.roleType === 'upazila_admin') {
-      if (!app.upazila) return { success: false, message: 'উপজেলা তথ্য অনুপস্থিত।' };
-      const vacancy = checkUpazilaOfficerVacancy(app.district, app.upazila);
-      if (!vacancy.isVacant && vacancy.activeOfficer?.id !== app.assignedUserId) {
-        return {
-          success: false,
-          message: `অনুমোদন ব্যর্থ: ${app.upazila} উপজেলায় ইতোমধ্যে একজন সক্রিয় উপজেলা অ্যাডমিন / অপারেশনাল অফিসার নিযুক্ত রয়েছেন (${vacancy.activeOfficer?.fullName})। প্রথমে বর্তমান অফিসারকে প্রত্যাহার/স্থগিত করুন।`
-        };
-      }
+      await refreshApplicationsData();
+      return { success: true, message: json.message || 'আবেদন সফলভাবে মুছে ফেলা হয়েছে।' };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'সার্ভার ত্রুটি।' };
     }
-
-    // 2. Generate appropriate Unique Role ID using strictly the 10 approved roles
-    let roleUniqueId = '';
-    let targetRole: UserRole = 'customer';
-
-    if (app.roleType === 'divisional_admin') {
-      targetRole = 'divisional_admin';
-      const divCode = (app.division || 'DIV').replace(/\s+/g, '').slice(0, 4).toUpperCase();
-      roleUniqueId = `DIV-${divCode}-${Date.now().toString().slice(-4)}`;
-    } else if (app.roleType === 'district_admin') {
-      targetRole = 'district_admin';
-      const districtCode = app.district.replace(/\s+/g, '').slice(0, 4).toUpperCase();
-      roleUniqueId = `DTA-${districtCode}-${Date.now().toString().slice(-4)}`;
-    } else if (app.roleType === 'upazila_admin') {
-      targetRole = 'upazila_admin';
-      const upazilaCode = (app.upazila || 'UPZ').replace(/\s+/g, '').slice(0, 4).toUpperCase();
-      roleUniqueId = `UPZ-${upazilaCode}-${Date.now().toString().slice(-4)}`;
-    } else {
-      targetRole = 'delivery_rider';
-      roleUniqueId = `DEL-${Date.now().toString().slice(-6)}`;
-    }
-
-    // 3. Find or Create User
-    const cleanMobile = app.mobileNumber.trim().replace(/\D/g, '');
-    const existingUser = allUsers.find(
-      (u) => u.mobileNumber.trim().replace(/\D/g, '') === cleanMobile
-    );
-
-    const resultingUserId = existingUser?.id || `usr-${targetRole.replace('_', '-')}-${Date.now().toString().slice(-5)}`;
-
-    const effectiveAddress: ServiceAddress = {
-      id: `addr-role-${Date.now()}`,
-      userId: resultingUserId,
-      title: `${
-        app.roleType === 'divisional_admin'
-          ? 'বিভাগীয় অ্যাডমিন কার্যালয়'
-          : app.roleType === 'district_admin'
-          ? 'জেলা অ্যাডমিন কার্যনির্বাহী কার্যালয়'
-          : app.roleType === 'upazila_admin'
-          ? 'উপজেলা অপারেশনাল অফিস'
-          : 'ডেলিভারি সার্ভিস এরিয়া'
-      }`,
-      division: app.division,
-      district: app.district,
-      upazila: app.upazila || (app.district + ' সদর'),
-      unionName: app.unionName || 'কেন্দ্রীয় এলাকা',
-      area: app.serviceAreaName || app.villagePara || app.fullAddress || app.district,
-      fullServiceAddress: app.fullAddress || `${app.district}, ${app.division}`,
-      postalCode: '1000',
-      motorcycleModel: app.vehicleType,
-      vehicleRegNumber: app.vehicleRegNumber,
-      drivingLicenseNumber: app.drivingLicenseNumber,
-      isMandatoryServiceAddress: true,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    if (existingUser) {
-      const existingRoles = existingUser.roles || [existingUser.primaryRole];
-      const updatedRoles = Array.from(new Set([...existingRoles, targetRole]));
-
-      const updatedUser: UserProfile = {
-        ...existingUser,
-        accountStatus: 'active',
-        verificationStatus: 'verified',
-        primaryRole: targetRole,
-        roles: updatedRoles,
-        finalRole: targetRole,
-        permanentMemberId: existingUser.permanentMemberId || roleUniqueId,
-        mandatoryAddress: effectiveAddress,
-        vehicleType: app.vehicleType || existingUser.vehicleType,
-        vehicleRegNumber: app.vehicleRegNumber || existingUser.vehicleRegNumber,
-        drivingLicenseNumber: app.drivingLicenseNumber || existingUser.drivingLicenseNumber,
-        updatedAt: new Date().toISOString()
-      };
-
-      try {
-        await updateUserByAdmin(existingUser.id, updatedUser, effectiveAddress);
-      } catch (e) {
-        console.warn('updateUserByAdmin fallback', e);
-      }
-    } else {
-      try {
-        registerUser({
-          fullName: app.fullName,
-          mobileNumber: app.mobileNumber,
-          email: app.email,
-          role: targetRole,
-          nationalId: app.nationalId,
-          division: app.division,
-          district: app.district,
-          upazila: app.upazila,
-          unionName: app.unionName,
-          area: app.serviceAreaName || app.villagePara || app.fullAddress,
-          fullServiceAddress: app.fullAddress || `${app.district}, ${app.division}`,
-          vehicleType: app.vehicleType,
-          vehicleRegNumber: app.vehicleRegNumber,
-          drivingLicenseNumber: app.drivingLicenseNumber,
-          preserveCurrentSession: true
-        });
-      } catch (e) {
-        console.warn('registerUser fallback', e);
-      }
-    }
-
-    const nowIso = new Date().toISOString();
-
-    // 4. Update Application status
-    setStoredApplications((prev) =>
-      prev.map((a) =>
-        a.id === app.id
-          ? {
-              ...a,
-              status: 'Approved',
-              assignedUserId: resultingUserId,
-              assignedRoleUniqueId: roleUniqueId,
-              reviewedBy: `${currentUser?.fullName || 'Super Admin'} (Super Admin)`,
-              reviewedByUserId: currentUser?.id,
-              reviewedByUserName: currentUser?.fullName,
-              reviewDate: nowIso.slice(0, 10),
-              reviewedAt: nowIso,
-              approvedAt: nowIso,
-              updatedAt: nowIso,
-              history: [
-                ...(a.history || []),
-                {
-                  id: `HIST-${Date.now()}`,
-                  action: 'Application Approved',
-                  actorId: currentUser?.id || FIXED_SUPER_ADMIN_ID,
-                  actorName: currentUser?.fullName || 'Super Admin',
-                  timestamp: nowIso,
-                  note: `Approved and granted Role ID ${roleUniqueId}`
-                }
-              ]
-            }
-          : a
-      )
-    );
-
-    logApplicationAudit(
-      'Application Approved',
-      app.applicationId || app.id,
-      app.fullName,
-      app.appliedPosition,
-      `Approved by Super Admin. Assigned Role Unique ID: ${roleUniqueId}.`
-    );
-
-    addToast({
-      title: 'আবেদন অনুমোদিত হয়েছে!',
-      message: `${app.fullName}-কে ${
-        app.roleType === 'divisional_admin'
-          ? 'বিভাগীয় অ্যাডমিন'
-          : app.roleType === 'district_admin'
-          ? 'জেলা অ্যাডমিন'
-          : app.roleType === 'upazila_admin'
-          ? 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার'
-          : 'ডেলিভারি রাইডার'
-      } হিসেবে অনুমোদন দেওয়া হয়েছে (আইডি: ${roleUniqueId})।`,
-      type: 'success'
-    });
-
-    return {
-      success: true,
-      roleId: roleUniqueId,
-      message: `আবেদন সফলভাবে অনুমোদিত হয়েছে। তৈরি হওয়া রোল আইডি: ${roleUniqueId}`
-    };
   };
 
   // =========================================================================
   // 4. QUOTAS & AGGREGATE SUMMARIES
   // =========================================================================
 
-  const getAllDistrictQuotas = (): DistrictAdminQuota[] => {
-    const list: DistrictAdminQuota[] = [];
+  const getAllDistrictQuotas = useCallback((): DistrictAdminQuota[] => {
+    if (vacanciesSummary?.districtQuotas?.length) {
+      return vacanciesSummary.districtQuotas.map((d) => ({
+        districtName: d.districtName,
+        divisionName: d.divisionName,
+        hasActiveAdmin: d.hasActiveAdmin,
+        activeAdminId: d.activeAdminId,
+        activeAdminName: d.activeAdminName,
+        activeAdminMobile: d.activeAdminMobile,
+        activeAdminMemberId: d.activeAdminMemberId,
+        pendingApplicationsCount: d.pendingApplicationsCount
+      }));
+    }
 
+    const list: DistrictAdminQuota[] = [];
     BD_DIVISIONS.forEach((div) => {
       div.districts.forEach((dist) => {
-        const vacancy = checkDistrictAdminVacancy(dist.nameBn);
+        const v = checkDistrictAdminVacancy(dist.nameBn);
         list.push({
           districtName: dist.nameBn,
           divisionName: div.nameBn,
-          hasActiveAdmin: !vacancy.isVacant,
-          activeAdminId: vacancy.activeAdmin?.id,
-          activeAdminName: vacancy.activeAdmin?.fullName,
-          activeAdminMobile: vacancy.activeAdmin?.mobileNumber,
-          activeAdminMemberId: vacancy.activeAdmin?.permanentMemberId,
-          pendingApplicationsCount: vacancy.pendingCount
+          hasActiveAdmin: !v.isVacant,
+          activeAdminId: v.activeAdmin?.id,
+          activeAdminName: v.activeAdmin?.fullName,
+          activeAdminMobile: v.activeAdmin?.mobileNumber,
+          activeAdminMemberId: v.activeAdmin?.permanentMemberId,
+          pendingApplicationsCount: v.pendingCount
         });
       });
     });
-
     return list;
-  };
+  }, [vacanciesSummary, checkDistrictAdminVacancy]);
 
-  const getAllUpazilaQuotas = (filterDistrict?: string): UpazilaOfficerQuota[] => {
-    const list: UpazilaOfficerQuota[] = [];
+  const getAllUpazilaQuotas = useCallback(
+    (filterDistrict?: string): UpazilaOfficerQuota[] => {
+      if (vacanciesSummary?.upazilaQuotas?.length) {
+        const cleanFilter = (filterDistrict || '').trim().toLowerCase();
+        return vacanciesSummary.upazilaQuotas
+          .filter(
+            (u) =>
+              !cleanFilter ||
+              u.districtName.trim().toLowerCase() === cleanFilter ||
+              u.districtId.toLowerCase() === cleanFilter
+          )
+          .map((u) => ({
+            upazilaName: u.upazilaName,
+            districtName: u.districtName,
+            divisionName: u.divisionName,
+            hasActiveOfficer: u.hasActiveOfficer,
+            activeOfficerId: u.activeOfficerId,
+            activeOfficerName: u.activeOfficerName,
+            activeOfficerMobile: u.activeOfficerMobile,
+            activeOfficerMemberId: u.activeOfficerMemberId,
+            pendingApplicationsCount: u.pendingApplicationsCount
+          }));
+      }
 
-    BD_DIVISIONS.forEach((div) => {
-      div.districts.forEach((dist) => {
-        if (filterDistrict && dist.nameBn !== filterDistrict && dist.nameEn !== filterDistrict) {
-          return;
-        }
-        dist.upazilas.forEach((upz) => {
-          const vacancy = checkUpazilaOfficerVacancy(dist.nameBn, upz.nameBn);
-          list.push({
-            upazilaName: upz.nameBn,
-            districtName: dist.nameBn,
-            divisionName: div.nameBn,
-            hasActiveOfficer: !vacancy.isVacant,
-            activeOfficerId: vacancy.activeOfficer?.id,
-            activeOfficerName: vacancy.activeOfficer?.fullName,
-            activeOfficerMobile: vacancy.activeOfficer?.mobileNumber,
-            activeOfficerMemberId: vacancy.activeOfficer?.permanentMemberId,
-            pendingApplicationsCount: vacancy.pendingCount
+      const list: UpazilaOfficerQuota[] = [];
+      BD_DIVISIONS.forEach((div) => {
+        div.districts.forEach((dist) => {
+          if (filterDistrict && dist.nameBn !== filterDistrict && dist.nameEn !== filterDistrict) return;
+          dist.upazilas.forEach((upz) => {
+            const v = checkUpazilaOfficerVacancy(dist.nameBn, upz.nameBn);
+            list.push({
+              upazilaName: upz.nameBn,
+              districtName: dist.nameBn,
+              divisionName: div.nameBn,
+              hasActiveOfficer: !v.isVacant,
+              activeOfficerId: v.activeOfficer?.id,
+              activeOfficerName: v.activeOfficer?.fullName,
+              activeOfficerMobile: v.activeOfficer?.mobileNumber,
+              activeOfficerMemberId: v.activeOfficer?.permanentMemberId,
+              pendingApplicationsCount: v.pendingCount
+            });
           });
         });
       });
-    });
+      return list;
+    },
+    [vacanciesSummary, checkUpazilaOfficerVacancy]
+  );
 
-    return list;
-  };
+  const getAllDeliveryAdminQuotas = useCallback(
+    (filterDistrict?: string): DeliveryAdminQuota[] => {
+      if (vacanciesSummary?.upazilaQuotas?.length) {
+        const cleanFilter = (filterDistrict || '').trim().toLowerCase();
+        return vacanciesSummary.upazilaQuotas
+          .filter(
+            (u) =>
+              !cleanFilter ||
+              u.districtName.trim().toLowerCase() === cleanFilter ||
+              u.districtId.toLowerCase() === cleanFilter
+          )
+          .map((u) => ({
+            zoneId: u.zoneId,
+            zoneName: u.zoneName,
+            upazilaName: u.upazilaName,
+            districtName: u.districtName,
+            divisionName: u.divisionName,
+            hasActiveDeliveryAdmin: u.hasActiveDeliveryAdmin,
+            activeDeliveryAdminId: u.activeDeliveryAdminId,
+            activeDeliveryAdminName: u.activeDeliveryAdminName,
+            activeDeliveryAdminMobile: u.activeDeliveryAdminMobile,
+            activeDeliveryAdminMemberId: u.activeDeliveryAdminMemberId,
+            pendingApplicationsCount: u.pendingDeliveryAdminCount
+          }));
+      }
 
-  const getOverallStats = () => {
+      const list: DeliveryAdminQuota[] = [];
+      BD_DIVISIONS.forEach((div) => {
+        div.districts.forEach((dist) => {
+          if (filterDistrict && dist.nameBn !== filterDistrict && dist.nameEn !== filterDistrict) return;
+          dist.upazilas.forEach((upz) => {
+            const v = checkDeliveryAdminVacancy(dist.nameBn, upz.nameBn);
+            list.push({
+              zoneId: upz.nameEn,
+              zoneName: upz.nameBn,
+              upazilaName: upz.nameBn,
+              districtName: dist.nameBn,
+              divisionName: div.nameBn,
+              hasActiveDeliveryAdmin: !v.isVacant,
+              activeDeliveryAdminId: v.activeDeliveryAdmin?.id,
+              activeDeliveryAdminName: v.activeDeliveryAdmin?.fullName,
+              activeDeliveryAdminMobile: v.activeDeliveryAdmin?.mobileNumber,
+              activeDeliveryAdminMemberId: v.activeDeliveryAdmin?.permanentMemberId,
+              pendingApplicationsCount: v.pendingCount
+            });
+          });
+        });
+      });
+      return list;
+    },
+    [vacanciesSummary, checkDeliveryAdminVacancy]
+  );
+
+  const getOverallStats = useCallback(() => {
+    if (vacanciesSummary) {
+      return {
+        totalApplications: isSuperAdminAuthorized ? storedApplications.length : vacanciesSummary.totalApplications,
+        pendingApplications: vacanciesSummary.pendingApplications,
+        approvedAdminsCount: vacanciesSummary.districtsOccupied,
+        totalDivisions: vacanciesSummary.totalDivisions,
+        activeDivisionalAdmins: vacanciesSummary.activeDivisionalAdmins,
+        totalDistricts: vacanciesSummary.totalDistricts,
+        districtsOccupied: vacanciesSummary.districtsOccupied,
+        districtsVacant: vacanciesSummary.districtsVacant,
+        totalUpazilas: vacanciesSummary.totalUpazilas,
+        upazilasOccupied: vacanciesSummary.upazilasOccupied,
+        upazilasVacant: vacanciesSummary.upazilasVacant,
+        totalDeliveryZones: vacanciesSummary.totalDeliveryZones,
+        deliveryZonesOccupied: vacanciesSummary.deliveryZonesOccupied,
+        deliveryZonesVacant: vacanciesSummary.deliveryZonesVacant,
+        totalDeliveryMen: vacanciesSummary.totalDeliveryMen,
+        activeHrOfficers: vacanciesSummary.activeHrOfficers,
+        activeAccountOfficers: vacanciesSummary.activeAccountOfficers
+      };
+    }
+
     const allDistricts = getAllDistrictQuotas();
     const occupiedDistricts = allDistricts.filter((d) => d.hasActiveAdmin).length;
-    const vacantDistricts = allDistricts.length - occupiedDistricts;
-
     const allUpazilas = getAllUpazilaQuotas();
     const occupiedUpazilas = allUpazilas.filter((u) => u.hasActiveOfficer).length;
-    const vacantUpazilas = allUpazilas.length - occupiedUpazilas;
-
-    const totalDeliveryMen = allUsers.filter(
-      (u) =>
-        u.accountStatus === 'active' &&
-        (u.roles?.includes('delivery_rider') || u.primaryRole === 'delivery_rider')
-    ).length;
-
-    const pendingApps = storedApplications.filter((a) => {
-      const st = a.status.toLowerCase();
-      return st === 'pending' || st === 'under_review' || st === 'under review';
-    }).length;
+    const allDeliveryZones = getAllDeliveryAdminQuotas();
+    const occupiedZones = allDeliveryZones.filter((z) => z.hasActiveDeliveryAdmin).length;
 
     return {
       totalApplications: storedApplications.length,
-      pendingApplications: pendingApps,
+      pendingApplications: storedApplications.filter((a) => {
+        const s = a.status.toLowerCase();
+        return s === 'pending' || s.includes('review');
+      }).length,
       approvedAdminsCount: occupiedDistricts,
+      totalDivisions: BD_DIVISIONS.length,
+      activeDivisionalAdmins: allUsers.filter(
+        (u) => u.accountStatus === 'active' && normalizeUserRole(u.primaryRole) === 'divisional_admin'
+      ).length,
       totalDistricts: allDistricts.length || 64,
       districtsOccupied: occupiedDistricts,
-      districtsVacant: vacantDistricts,
-      totalUpazilas: allUpazilas.length || 495,
+      districtsVacant: (allDistricts.length || 64) - occupiedDistricts,
+      totalUpazilas: allUpazilas.length || 504,
       upazilasOccupied: occupiedUpazilas,
-      upazilasVacant: vacantUpazilas,
-      totalDeliveryMen
+      upazilasVacant: (allUpazilas.length || 504) - occupiedUpazilas,
+      totalDeliveryZones: allDeliveryZones.length || 504,
+      deliveryZonesOccupied: occupiedZones,
+      deliveryZonesVacant: (allDeliveryZones.length || 504) - occupiedZones,
+      totalDeliveryMen: allUsers.filter(
+        (u) => u.accountStatus === 'active' && normalizeUserRole(u.primaryRole) === 'delivery_rider'
+      ).length,
+      activeHrOfficers: allUsers.filter(
+        (u) => u.accountStatus === 'active' && normalizeUserRole(u.primaryRole) === 'hr_officer'
+      ).length,
+      activeAccountOfficers: allUsers.filter(
+        (u) => u.accountStatus === 'active' && normalizeUserRole(u.primaryRole) === 'account_officer'
+      ).length
     };
-  };
+  }, [
+    vacanciesSummary,
+    isSuperAdminAuthorized,
+    storedApplications,
+    getAllDistrictQuotas,
+    getAllUpazilaQuotas,
+    getAllDeliveryAdminQuotas,
+    allUsers
+  ]);
 
   return (
     <RoleApplicationContext.Provider
@@ -1066,12 +1082,19 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
         applications,
         isSuperAdminAuthorized,
         auditLogs,
+        isLoading,
+        refreshApplicationsData,
+        checkDivisionalAdminVacancy,
         checkDistrictAdminVacancy,
         checkUpazilaOfficerVacancy,
+        checkDeliveryAdminVacancy,
         getDeliveryMenCountForArea,
         submitRoleApplication,
+        trackApplicationPublic,
         getApplicationByTracking,
         getApplicationsByMobile,
+        requestCredentialSetup,
+        completePasswordSetup,
         putUnderReview,
         rejectApplication,
         approveApplication,
@@ -1082,6 +1105,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
         logApplicationAudit,
         getAllDistrictQuotas,
         getAllUpazilaQuotas,
+        getAllDeliveryAdminQuotas,
         getOverallStats
       }}
     >

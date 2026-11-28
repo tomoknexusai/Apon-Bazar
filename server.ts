@@ -6,6 +6,7 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import { defaultBinaryTreeStore } from './src/server/binaryTreeStore';
 import { defaultCompanyAccountsAuthStore, type SanitizedCompanyAccount } from './src/server/companyAccountsAuthStore';
@@ -19,25 +20,34 @@ import {
 } from './src/server/generalUsersProfileStore';
 import { createStaffAccountsAuthStore, CONFIRMED_DEMO_STAFF_IDS } from './src/server/staffAccountsAuthStore';
 import { defaultDepartmentGovernanceStore } from './src/server/departmentGovernanceStore';
+import { defaultRoleApplicationsStore } from './src/server/roleApplicationsStore';
 import { SEVEN_DEPARTMENTS, getDefaultDepartmentForRole } from './src/lib/departments';
 import {
   BD_DISTRICTS_TABLE,
   BD_DIVISIONS_TABLE,
   BD_UPAZILAS_TABLE
 } from './src/services/BangladeshAdministrativeDatabase';
+import { getZoneById, isSameZone } from './src/services/DeliveryZoneService';
 import { computeSubtreeLegStats, findBinaryTreeNodeById } from './src/lib/binaryBlankPositionEngine';
 import {
   APPROVED_ROLES,
+  APPLICATION_ROLE_CONFIGS,
+  DELIVERY_ADMIN_EXPLICIT_PERMISSIONS,
   canAccessExecutiveOverview,
   hasResourcePermission,
   isApprovedRole,
+  isScopedDeliveryAdmin,
+  normalizeApplicationRoleType,
   normalizeRoleList,
   normalizeUserRole
 } from './src/lib/rbac';
 import {
+  findBDDistrictByIdOrName,
   findBDDivisionByIdOrName,
+  findBDUpazilaByIdOrName,
   getRequiredTerritoryScopeForRole,
   isTerritoryAdminRole,
+  resolveAdminTerritoryFromUser,
   resolveHighestTerritoryRole,
   validateAdminTerritorySelection
 } from './src/lib/adminTerritory';
@@ -400,16 +410,55 @@ function applyTerritoryToProfile(
   return user;
 }
 
+async function applyGovernanceContextToProfile(
+  user: UserProfile,
+  storedTerritory: TerritoryAssignment | null,
+  deptCode?: DepartmentCode,
+  overrides?: UserProfile['permissionOverrides']
+): Promise<UserProfile> {
+  const withTerr = applyTerritoryToProfile(user, storedTerritory);
+  const effectiveDept = deptCode || withTerr.departmentCode;
+  const scopedDeliveryOverride =
+    Boolean(overrides && overrides.some((o) => o.resource === 'customer_network_ops' && o.flags.view === false));
+  const derivedDesignation =
+    withTerr.operationalDesignation ||
+    withTerr.appliedPosition ||
+    (normalizeUserRole(withTerr.primaryRole) === 'upazila_admin' &&
+    (effectiveDept === 'delivery_rider' || scopedDeliveryOverride)
+      ? 'Delivery Admin'
+      : undefined);
+
+  return {
+    ...withTerr,
+    ...(effectiveDept ? { departmentCode: effectiveDept } : {}),
+    ...(derivedDesignation ? { operationalDesignation: derivedDesignation } : {}),
+    ...(overrides && overrides.length > 0 ? { permissionOverrides: overrides } : {})
+  };
+}
+
 async function resolveUnifiedUserProfile(idOrMemberId: string): Promise<{
   store: 'company' | 'staff' | 'customer' | 'general' | 'binary';
   user: UserProfile;
 } | null> {
   const resolved = await _resolveUnifiedUserProfileCore(idOrMemberId);
   if (!resolved) return null;
-  const stored = await defaultDepartmentGovernanceStore.getStoredUserTerritory(resolved.user.id);
+  const [stored, govState] = await Promise.all([
+    defaultDepartmentGovernanceStore.getStoredUserTerritory(resolved.user.id),
+    defaultDepartmentGovernanceStore.getState()
+  ]);
+  const primaryDept = govState.departmentAssignments.find(
+    (d) => d.userId === resolved.user.id && d.isPrimary
+  )?.departmentCode;
+  const userOverrides = govState.permissionOverrides.filter((o) => o.userId === resolved.user.id);
+  const enriched = await applyGovernanceContextToProfile(
+    resolved.user,
+    stored,
+    primaryDept,
+    userOverrides
+  );
   return {
     store: resolved.store,
-    user: applyTerritoryToProfile(resolved.user, stored)
+    user: enriched
   };
 }
 
@@ -517,13 +566,25 @@ async function _resolveUnifiedUserProfileCore(idOrMemberId: string): Promise<{
 }
 
 async function listAllSanitizedUnifiedUsers(): Promise<UserProfile[]> {
-  const [genList, staffList, compList, custList, territoryMap] = await Promise.all([
+  const [genList, staffList, compList, custList, territoryMap, govState] = await Promise.all([
     serverGeneralUsersProfileStore.listSanitized(),
     serverStaffAccountsAuthStore.listAllStaffSanitized(),
     defaultCompanyAccountsAuthStore.listAccountsSanitized(),
     defaultCustomerLedgerStore.listCustomersSanitized(),
-    defaultDepartmentGovernanceStore.getStoredTerritoryMap()
+    defaultDepartmentGovernanceStore.getStoredTerritoryMap(),
+    defaultDepartmentGovernanceStore.getState()
   ]);
+
+  const deptByUser = new Map<string, DepartmentCode>();
+  for (const d of govState.departmentAssignments) {
+    if (d.isPrimary) deptByUser.set(d.userId, d.departmentCode);
+  }
+  const overridesByUser = new Map<string, NonNullable<UserProfile['permissionOverrides']>>();
+  for (const ov of govState.permissionOverrides) {
+    const arr = overridesByUser.get(ov.userId) || [];
+    arr.push(ov);
+    overridesByUser.set(ov.userId, arr);
+  }
 
   const byKey = new Map<string, UserProfile>();
   const addUnique = (u: UserProfile) => {
@@ -531,7 +592,25 @@ async function listAllSanitizedUnifiedUsers(): Promise<UserProfile[]> {
     if (!byKey.has(k)) {
       const sanitized = sanitizeOutgoingProfile(u);
       const stored = territoryMap.get(sanitized.id) ?? null;
-      byKey.set(k, applyTerritoryToProfile(sanitized, stored));
+      const withTerr = applyTerritoryToProfile(sanitized, stored);
+      const deptCode = deptByUser.get(sanitized.id) || withTerr.departmentCode;
+      const userOverrides = overridesByUser.get(sanitized.id);
+      const scopedDelivery = Boolean(
+        userOverrides?.some((o) => o.resource === 'customer_network_ops' && o.flags.view === false)
+      );
+      const derivedDesignation =
+        withTerr.operationalDesignation ||
+        withTerr.appliedPosition ||
+        (normalizeUserRole(withTerr.primaryRole) === 'upazila_admin' &&
+        (deptCode === 'delivery_rider' || scopedDelivery)
+          ? 'Delivery Admin'
+          : undefined);
+      byKey.set(k, {
+        ...withTerr,
+        ...(deptCode ? { departmentCode: deptCode } : {}),
+        ...(derivedDesignation ? { operationalDesignation: derivedDesignation } : {}),
+        ...(userOverrides && userOverrides.length > 0 ? { permissionOverrides: userOverrides } : {})
+      });
     }
   };
 
@@ -1125,6 +1204,10 @@ async function updateUnifiedUserProfile(params: {
       motorcycleModel: up.motorcycleModel,
       drivingLicenseNumber: up.drivingLicenseNumber,
       mandatoryAddress: up.mandatoryAddress,
+      departmentCode: up.departmentCode,
+      appliedPosition: up.appliedPosition,
+      operationalDesignation: up.operationalDesignation,
+      mustChangePassword: up.mustChangePassword,
       roles: up.roles,
       primaryRole: up.primaryRole,
       accountStatus: up.accountStatus,
@@ -2450,17 +2533,7 @@ Instructions:
           ]);
 
       const demoAppIds = new Set(['APP-000001', 'APP-000002', 'APP-000003', 'APP-000004', 'APP-000005', 'APP-000006']);
-      let removedApps = 0;
-      if (!dryRun) {
-        for (let i = serverRoleApplications.length - 1; i >= 0; i--) {
-          if (demoAppIds.has(serverRoleApplications[i].id)) {
-            serverRoleApplications.splice(i, 1);
-            removedApps++;
-          }
-        }
-      } else {
-        removedApps = serverRoleApplications.filter((a) => demoAppIds.has(a.id)).length;
-      }
+      const removedApps = await defaultRoleApplicationsStore.purgeDemoApplications(demoAppIds, dryRun);
 
       const removedUserIds = [...genPurge.removedIds, ...staffPurge.removedIds];
       return res.json({
@@ -2751,438 +2824,111 @@ Instructions:
   });
 
   // =========================================================================
-  // APON BAZAR APPLICATION ROLE SYSTEM — SUPER ADMIN ONLY BACKEND API
+  // APON BAZAR 7-ROLE APPLICATION & APPROVAL WORKFLOW — DURABLE BACKEND API
+  // Preserves all 12 Approved RBAC Roles (No 13th Role)
   // =========================================================================
 
-  type ApprovedAppRoleType = 'divisional_admin' | 'district_admin' | 'upazila_admin' | 'delivery_rider';
-
-  interface ServerRoleApplication {
-    id: string;
-    applicationId: string;
-    trackingNumber: string;
-    roleType: ApprovedAppRoleType;
-    appliedPosition:
-      | 'Divisional Admin'
-      | 'District Admin'
-      | 'Upazila Admin / Operational Officer'
-      | 'Delivery Rider';
-    fullName: string;
-    applicantName: string;
-    mobileNumber: string;
-    email?: string;
-    nationalId: string;
-    dateOfBirth?: string;
-    gender?: string;
-    division: string;
-    district: string;
-    upazila?: string;
-    unionName?: string;
-    address?: string;
-    fullAddress?: string;
-    educationalQualification?: string;
-    experienceYears?: string;
-    previousExperience?: string;
-    statementOfPurpose?: string;
-    vehicleType?: string;
-    vehicleRegNumber?: string;
-    drivingLicenseNumber?: string;
-    emergencyContact?: string;
-    emergencyContactRelation?: string;
-    documents?: { title: string; url: string; type: string }[];
-    profilePhotoUrl?: string;
-    nidFrontPhotoUrl?: string;
-    nidBackPhotoUrl?: string;
-    drivingLicensePhotoUrl?: string;
-    status: 'Pending' | 'Under Review' | 'Approved' | 'Rejected' | 'Cancelled' | 'pending' | 'under_review' | 'approved' | 'rejected' | 'cancelled';
-    rejectionReason?: string;
-    adminNotes?: string;
-    reviewedBy?: string;
-    reviewedByUserId?: string;
-    reviewedByUserName?: string;
-    reviewDate?: string;
-    reviewedAt?: string;
-    internalNotes?: { id: string; authorId: string; authorName: string; text: string; createdAt: string; isInfoRequest?: boolean }[];
-    history?: { id: string; action: string; actorId: string; actorName: string; timestamp: string; note?: string }[];
-    assignedUserId?: string;
-    assignedRoleUniqueId?: string;
-    approvedAt?: string;
-    applicationDate: string;
-    createdAt: string;
-    updatedAt: string;
-  }
-
-  const normalizeApplicationRoleType = (raw: string): ApprovedAppRoleType => {
-    const norm = normalizeUserRole(raw);
-    if (norm === 'divisional_admin') return 'divisional_admin';
-    if (norm === 'district_admin') return 'district_admin';
-    if (norm === 'upazila_admin') return 'upazila_admin';
-    return 'delivery_rider';
+  const generateStrongTemporaryPassword = (): string => {
+    const rawHex = crypto.randomBytes(12).toString('hex');
+    return `Ab!${rawHex}9Z`;
   };
 
-  let applicationSequence = 100;
-
-  // Clean store: no fake/demo seeded applications
-  const serverRoleApplications: ServerRoleApplication[] = [];
-  const serverApplicationAuditLogs: any[] = [];
-  const serverSuperAdminNotifications: any[] = [];
-
   /**
-   * GET /api/applications
-   * Protected: ONLY Super Admin can view all submitted applications.
+   * GET /api/applications/vacancies
+   * Public live vacancy & quota counts for all 7 roles (never exposes PII)
    */
-  app.get('/api/applications', verifySuperAdminOnly, (req, res) => {
-    const { role, status, division, search } = req.query;
-
-    let filtered = [...serverRoleApplications];
-
-    if (role && role !== 'all') {
-      const r = role.toString().toLowerCase();
-      filtered = filtered.filter((a) => a.roleType === r || a.appliedPosition?.toLowerCase().includes(r));
+  app.get('/api/applications/vacancies', async (_req, res) => {
+    try {
+      const allUsers = await listAllSanitizedUnifiedUsers();
+      const summary = await defaultRoleApplicationsStore.getVacanciesSummary(allUsers);
+      return res.json({
+        success: true,
+        data: summary,
+        timestamp: new Date().toISOString()
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Failed to compute role vacancies' });
     }
-
-    if (status && status !== 'all') {
-      const s = status.toString().toLowerCase();
-      filtered = filtered.filter((a) => a.status.toLowerCase() === s);
-    }
-
-    if (division && division !== 'all') {
-      filtered = filtered.filter((a) => a.division === division);
-    }
-
-    if (search && typeof search === 'string' && search.trim()) {
-      const q = search.toLowerCase().trim();
-      filtered = filtered.filter(
-        (a) =>
-          a.applicationId.toLowerCase().includes(q) ||
-          a.trackingNumber.toLowerCase().includes(q) ||
-          a.fullName.toLowerCase().includes(q) ||
-          a.mobileNumber.includes(q) ||
-          (a.email && a.email.toLowerCase().includes(q)) ||
-          a.district.toLowerCase().includes(q) ||
-          (a.upazila && a.upazila.toLowerCase().includes(q))
-      );
-    }
-
-    // Sort newest first
-    filtered.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-    res.json({
-      success: true,
-      data: filtered,
-      totalCount: filtered.length,
-      timestamp: new Date().toISOString()
-    });
   });
 
   /**
-   * GET /api/applications/:id
-   * Protected: Inspect single application details (Super Admin Only)
+   * GET /api/applications/track
+   * Public sanitized application status tracker (by trackingNumber, applicationId, or mobileNumber).
+   * Never returns NID, internal notes, plaintext passwords, password hashes, or secret setup tokens.
    */
-  app.get('/api/applications/:id', verifySuperAdminOnly, (req, res) => {
-    const id = req.params.id;
-    const requestorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString();
-    const requestorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
-
-    const appItem = serverRoleApplications.find((a) => a.id === id || a.applicationId === id || a.trackingNumber === id);
-    if (!appItem) {
-      return res.status(404).json({ success: false, message: 'Application record not found.' });
+  app.get('/api/applications/track', async (req, res) => {
+    try {
+      const q = String(req.query.query || req.query.trackingNumber || req.query.mobile || '').trim();
+      if (!q) {
+        return res.status(400).json({ success: false, message: 'ট্র্যাকিং আইডি বা মোবাইল নম্বর প্রদান করুন।' });
+      }
+      const view = await defaultRoleApplicationsStore.trackApplicationPublic(q);
+      if (!view) {
+        return res.status(404).json({ success: false, message: 'কোনো আবেদন খুঁজে পাওয়া যায়নি।' });
+      }
+      return res.json({ success: true, data: view });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Failed to track application' });
     }
-
-    // Log Application Viewed in Audit Trail
-    serverApplicationAuditLogs.push({
-      id: `AUD-APP-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      superAdminId: requestorId,
-      superAdminName: requestorName,
-      applicationId: appItem.applicationId || appItem.id,
-      applicantName: appItem.fullName,
-      appliedPosition: appItem.appliedPosition,
-      action: 'Application Viewed',
-      date: new Date().toISOString().slice(0, 10),
-      time: new Date().toTimeString().slice(0, 8),
-      reasonOrNote: `Super Admin inspected application details for ${appItem.fullName}`,
-      createdAt: new Date().toISOString()
-    });
-
-    res.json({
-      success: true,
-      data: appItem
-    });
   });
 
   /**
    * POST /api/applications/submit
-   * Public Endpoint: Anyone can submit an application for Admin, Operations Officer, or Delivery Man.
+   * Public submission endpoint for all 7 role positions:
+   * delivery_rider, divisional_admin, district_admin, upazila_admin, delivery_admin, hr, accounting.
+   * Always initializes application status strictly as 'Pending'.
    */
-  app.post('/api/applications/submit', (req, res) => {
+  app.post('/api/applications/submit', async (req, res) => {
     try {
-      const data = req.body;
-
-      if (!data.fullName || !data.mobileNumber || !data.roleType || !data.division || !data.district) {
-        return res.status(400).json({
+      const allUsers = await listAllSanitizedUnifiedUsers();
+      const result = await defaultRoleApplicationsStore.submitApplication({
+        body: req.body && typeof req.body === 'object' ? req.body : {},
+        existingUsers: allUsers
+      });
+      if (!result.success) {
+        return res.status(result.statusCode).json({
           success: false,
-          error: 'Missing required application fields (fullName, mobileNumber, roleType, division, district).'
+          error: result.message,
+          message: result.message
         });
       }
-
-      applicationSequence++;
-      const paddedSeq = String(applicationSequence).padStart(6, '0');
-      const applicationId = `APP-${paddedSeq}`;
-      const normRoleType = normalizeApplicationRoleType(String(data.roleType || 'delivery_rider'));
-      const rolePrefix =
-        normRoleType === 'divisional_admin'
-          ? 'DIV'
-          : normRoleType === 'district_admin'
-          ? 'DST'
-          : normRoleType === 'upazila_admin'
-          ? 'UPZ'
-          : 'DEL';
-      const trackingNumber = `APP-${rolePrefix}-${Date.now().toString().slice(-6)}`;
-
-      const appliedPosition: ServerRoleApplication['appliedPosition'] =
-        normRoleType === 'divisional_admin'
-          ? 'Divisional Admin'
-          : normRoleType === 'district_admin'
-          ? 'District Admin'
-          : normRoleType === 'upazila_admin'
-          ? 'Upazila Admin / Operational Officer'
-          : 'Delivery Rider';
-
-      const newApp: ServerRoleApplication = {
-        id: applicationId,
-        applicationId,
-        trackingNumber,
-        roleType: normRoleType,
-        appliedPosition,
-        fullName: data.fullName,
-        applicantName: data.fullName,
-        mobileNumber: data.mobileNumber,
-        email: data.email,
-        nationalId: data.nationalId || `NID-${Date.now()}`,
-        dateOfBirth: data.dateOfBirth,
-        gender: data.gender || 'male',
-        division: data.division,
-        district: data.district,
-        upazila: data.upazila,
-        unionName: data.unionName,
-        address: data.fullAddress || data.address || `${data.district}, ${data.division}`,
-        fullAddress: data.fullAddress || data.address || `${data.district}, ${data.division}`,
-        educationalQualification: data.educationalQualification,
-        experienceYears: data.experienceYears,
-        previousExperience: data.previousExperience,
-        statementOfPurpose: data.statementOfPurpose,
-        vehicleType: data.vehicleType,
-        vehicleRegNumber: data.vehicleRegNumber,
-        drivingLicenseNumber: data.drivingLicenseNumber,
-        emergencyContact: data.emergencyContact,
-        emergencyContactRelation: data.emergencyContactRelation,
-        documents: Array.isArray(data.documents)
-          ? data.documents
-          : data.nidFrontPhotoUrl
-          ? [{ title: 'National ID Front', url: data.nidFrontPhotoUrl, type: 'image/jpeg' }]
-          : [],
-        profilePhotoUrl: data.profilePhotoUrl || '',
-        status: 'Pending',
-        adminNotes: '',
-        internalNotes: [],
-        history: [
-          {
-            id: `HIST-${Date.now()}`,
-            action: 'Application Submitted',
-            actorId: 'public_portal',
-            actorName: data.fullName,
-            timestamp: new Date().toISOString(),
-            note: 'Application submitted via public role registration portal.'
-          }
-        ],
-        applicationDate: new Date().toISOString().slice(0, 10),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
-
-      serverRoleApplications.unshift(newApp);
-
-      // Notification exclusively for Super Admin
-      const notifTitle = `New ${appliedPosition} Application Received`;
-      const notifMessage = `Application ID: ${applicationId}. Applicant: ${data.fullName}, Position: ${appliedPosition}, Location: ${data.district}${data.upazila ? ', ' + data.upazila : ''}.`;
-      
-      serverSuperAdminNotifications.unshift({
-        id: `NOTIF-APP-${Date.now()}`,
-        userId: FIXED_SUPER_ADMIN_ID,
-        title: notifTitle,
-        message: notifMessage,
-        createdAt: new Date().toISOString(),
-        isRead: false
-      });
-
-      // Audit Log for submission
-      serverApplicationAuditLogs.unshift({
-        id: `AUD-APP-${Date.now()}`,
-        superAdminId: 'SYSTEM',
-        superAdminName: 'Portal Engine',
-        applicationId,
-        applicantName: data.fullName,
-        appliedPosition,
-        action: 'Application Submitted',
-        date: new Date().toISOString().slice(0, 10),
-        time: new Date().toTimeString().slice(0, 8),
-        reasonOrNote: `New application submitted by ${data.fullName} for position ${appliedPosition}.`,
-        createdAt: new Date().toISOString()
-      });
-
-      console.log(`[APPLICATION SUBMITTED] ${appliedPosition} application created: ${applicationId} (${data.fullName})`);
-
-      res.json({
+      return res.status(201).json({
         success: true,
-        application: newApp,
-        trackingNumber,
-        applicationId,
-        message: `Application submitted successfully! Application ID: ${applicationId}. Super Admin notified for review.`
+        application: result.application,
+        trackingNumber: result.trackingNumber,
+        applicationId: result.applicationId,
+        message: result.message
       });
     } catch (err: any) {
       console.error('[Application Submission Error]', err);
-      res.status(500).json({ success: false, error: err?.message || 'Failed to process application submission' });
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'Failed to process application submission'
+      });
     }
   });
 
   /**
-   * POST /api/applications/:id/action
-   * Protected: Super Admin Action Hub (Approve, Reject, Put Under Review, Request Info, Add Note)
+   * GET /api/applications
+   * Protected: ONLY Super Admin can list all submitted applications.
    */
-  app.post('/api/applications/:id/action', verifySuperAdminOnly, (req, res) => {
+  app.get('/api/applications', verifySuperAdminOnly, async (req, res) => {
     try {
-      const id = req.params.id;
-      const { action, reason, note, requestedInfoText } = req.body;
-      const requestorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString();
-      const requestorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
-
-      const appIndex = serverRoleApplications.findIndex((a) => a.id === id || a.applicationId === id || a.trackingNumber === id);
-      if (appIndex === -1) {
-        return res.status(404).json({ success: false, message: 'Application not found.' });
-      }
-
-      const targetApp = serverRoleApplications[appIndex];
-      const nowIso = new Date().toISOString();
-      const nowDate = nowIso.slice(0, 10);
-      const nowTime = new Date().toTimeString().slice(0, 8);
-
-      let auditAction = 'Status Changed';
-      let auditNote = note || reason || `Action '${action}' executed by Super Admin.`;
-
-      if (action === 'approve') {
-        targetApp.status = 'Approved';
-        targetApp.reviewedBy = `${requestorName} (Super Admin)`;
-        targetApp.reviewedByUserId = requestorId;
-        targetApp.reviewedByUserName = requestorName;
-        targetApp.reviewDate = nowDate;
-        targetApp.reviewedAt = nowIso;
-        targetApp.approvedAt = nowIso;
-
-        // Generate Role ID aligned with strict approved roles
-        if (targetApp.roleType === 'divisional_admin') {
-          const divCode = targetApp.division.replace(/\s+/g, '').slice(0, 4).toUpperCase();
-          targetApp.assignedRoleUniqueId = `DIV-${divCode}-${Date.now().toString().slice(-4)}`;
-        } else if (targetApp.roleType === 'district_admin') {
-          const distCode = targetApp.district.replace(/\s+/g, '').slice(0, 4).toUpperCase();
-          targetApp.assignedRoleUniqueId = `DST-${distCode}-${Date.now().toString().slice(-4)}`;
-        } else if (targetApp.roleType === 'upazila_admin') {
-          const upzCode = (targetApp.upazila || 'UPZ').replace(/\s+/g, '').slice(0, 4).toUpperCase();
-          targetApp.assignedRoleUniqueId = `UPZ-${upzCode}-${Date.now().toString().slice(-4)}`;
-        } else {
-          targetApp.assignedRoleUniqueId = `DEL-${Date.now().toString().slice(-6)}`;
-        }
-
-        auditAction = 'Application Approved';
-        auditNote = `Approved by Super Admin. Assigned Role ID: ${targetApp.assignedRoleUniqueId}.`;
-      } else if (action === 'reject') {
-        targetApp.status = 'Rejected';
-        targetApp.rejectionReason = reason || 'Requirements not met according to area quotas or criteria.';
-        targetApp.reviewedBy = `${requestorName} (Super Admin)`;
-        targetApp.reviewedByUserId = requestorId;
-        targetApp.reviewedByUserName = requestorName;
-        targetApp.reviewDate = nowDate;
-        targetApp.reviewedAt = nowIso;
-
-        auditAction = 'Application Rejected';
-        auditNote = `Rejected by Super Admin. Reason: ${targetApp.rejectionReason}`;
-      } else if (action === 'review' || action === 'under_review') {
-        targetApp.status = 'Under Review';
-        targetApp.reviewedBy = `${requestorName} (Super Admin)`;
-        targetApp.reviewedByUserId = requestorId;
-        targetApp.reviewedByUserName = requestorName;
-        targetApp.reviewDate = nowDate;
-        targetApp.reviewedAt = nowIso;
-
-        auditAction = 'Application Reviewed';
-        auditNote = note || 'Put under active background review by Super Admin.';
-      } else if (action === 'request_info') {
-        targetApp.status = 'Under Review';
-        const infoMsg = requestedInfoText || note || 'Additional documents or details required.';
-        if (!targetApp.internalNotes) targetApp.internalNotes = [];
-        targetApp.internalNotes.push({
-          id: `NOTE-${Date.now()}`,
-          authorId: requestorId,
-          authorName: requestorName,
-          text: `[Information Requested from Applicant]: ${infoMsg}`,
-          createdAt: nowIso,
-          isInfoRequest: true
-        });
-
-        auditAction = 'Information Requested';
-        auditNote = `Information requested: ${infoMsg}`;
-      } else if (action === 'add_internal_note') {
-        if (!targetApp.internalNotes) targetApp.internalNotes = [];
-        targetApp.internalNotes.push({
-          id: `NOTE-${Date.now()}`,
-          authorId: requestorId,
-          authorName: requestorName,
-          text: note || '',
-          createdAt: nowIso
-        });
-        auditAction = 'Internal Note Added';
-        auditNote = `Internal admin note added by ${requestorName}`;
-      } else if (action === 'cancel') {
-        targetApp.status = 'Cancelled';
-        auditAction = 'Application Cancelled';
-        auditNote = reason || 'Application marked as cancelled.';
-      }
-
-      if (note) {
-        targetApp.adminNotes = targetApp.adminNotes ? `${targetApp.adminNotes}\n${note}` : note;
-      }
-      targetApp.updatedAt = nowIso;
-
-      if (!targetApp.history) targetApp.history = [];
-      targetApp.history.push({
-        id: `HIST-${Date.now()}`,
-        action: auditAction,
-        actorId: requestorId,
-        actorName: requestorName,
-        timestamp: nowIso,
-        note: auditNote
+      const { role, status, division, search } = req.query;
+      const filtered = await defaultRoleApplicationsStore.listApplications({
+        role: role ? String(role) : undefined,
+        status: status ? String(status) : undefined,
+        division: division ? String(division) : undefined,
+        search: search ? String(search) : undefined
       });
-
-      // Record Audit Log
-      serverApplicationAuditLogs.unshift({
-        id: `AUD-APP-${Date.now()}`,
-        superAdminId: requestorId,
-        superAdminName: requestorName,
-        applicationId: targetApp.applicationId || targetApp.id,
-        applicantName: targetApp.fullName,
-        appliedPosition: targetApp.appliedPosition,
-        action: auditAction,
-        date: nowDate,
-        time: nowTime,
-        reasonOrNote: auditNote,
-        createdAt: nowIso
-      });
-
-      res.json({
+      return res.json({
         success: true,
-        application: targetApp,
-        message: `Action '${auditAction}' processed successfully for Application ${targetApp.applicationId}.`
+        data: filtered,
+        totalCount: filtered.length,
+        timestamp: new Date().toISOString()
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err?.message || 'Failed to execute application action' });
+      return res.status(500).json({ success: false, message: err?.message || 'Failed to list applications' });
     }
   });
 
@@ -3190,24 +2936,428 @@ Instructions:
    * GET /api/applications/audit-logs
    * Protected: ONLY Super Admin can view application audit logs.
    */
-  app.get('/api/applications/audit-logs', verifySuperAdminOnly, (_req, res) => {
-    res.json({
-      success: true,
-      data: serverApplicationAuditLogs,
-      totalCount: serverApplicationAuditLogs.length
-    });
+  app.get('/api/applications/audit-logs', verifySuperAdminOnly, async (_req, res) => {
+    try {
+      const logs = await defaultRoleApplicationsStore.listAuditLogs();
+      return res.json({
+        success: true,
+        data: logs,
+        totalCount: logs.length
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Failed to load application audit logs' });
+    }
   });
 
   /**
    * GET /api/applications/super-admin-notifications
    * Protected: ONLY Super Admin can view new application alerts.
    */
-  app.get('/api/applications/super-admin-notifications', verifySuperAdminOnly, (_req, res) => {
-    res.json({
-      success: true,
-      data: serverSuperAdminNotifications,
-      unreadCount: serverSuperAdminNotifications.filter((n) => !n.isRead).length
-    });
+  app.get('/api/applications/super-admin-notifications', verifySuperAdminOnly, async (_req, res) => {
+    try {
+      const notifications = await defaultRoleApplicationsStore.listNotifications();
+      return res.json({
+        success: true,
+        data: notifications,
+        unreadCount: notifications.filter((n) => !n.isRead).length
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Failed to load notifications' });
+    }
+  });
+
+  /**
+   * GET /api/applications/:id
+   * Protected: Inspect single application details (Super Admin Only).
+   * Registered AFTER static /vacancies, /track, /audit-logs, /super-admin-notifications routes.
+   */
+  app.get('/api/applications/:id', verifySuperAdminOnly, async (req, res) => {
+    try {
+      const id = decodeURIComponent(req.params.id || '').trim();
+      const requestorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString().trim();
+      const requestorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
+
+      const appItem = await defaultRoleApplicationsStore.findApplicationById(id);
+      if (!appItem) {
+        return res.status(404).json({ success: false, message: 'Application record not found.' });
+      }
+
+      await defaultRoleApplicationsStore.recordApplicationViewedAudit({
+        applicationId: appItem.applicationId || appItem.id,
+        applicantName: appItem.fullName,
+        appliedPosition: appItem.appliedPosition,
+        actorId: requestorId,
+        actorName: requestorName
+      });
+
+      return res.json({
+        success: true,
+        data: appItem
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Failed to inspect application' });
+    }
+  });
+
+  /**
+   * POST /api/applications/:id/action
+   * Protected: ONLY Super Admin is the final approver / reviewer.
+   * Approving creates or upgrades the user account atomically with canonical Unique ID,
+   * territory validation, department assignment, and scoped Delivery Admin permissions.
+   */
+  app.post('/api/applications/:id/action', verifySuperAdminOnly, async (req, res) => {
+    try {
+      const id = decodeURIComponent(req.params.id || '').trim();
+      const { action, reason, note, requestedInfoText } = req.body || {};
+      const requestorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString().trim();
+      const requestorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
+
+      const act = String(action || '').trim().toLowerCase();
+      if (
+        act === 'reject' ||
+        act === 'review' ||
+        act === 'under_review' ||
+        act === 'request_info' ||
+        act === 'add_internal_note' ||
+        act === 'cancel'
+      ) {
+        const result = await defaultRoleApplicationsStore.processSuperAdminNonApprovalAction({
+          idOrTracking: id,
+          action: act,
+          reason: typeof reason === 'string' ? reason : undefined,
+          note: typeof note === 'string' ? note : undefined,
+          requestedInfoText: typeof requestedInfoText === 'string' ? requestedInfoText : undefined,
+          actorId: requestorId,
+          actorName: requestorName
+        });
+        return res.status(result.statusCode).json({
+          success: result.success,
+          application: result.application,
+          message: result.message
+        });
+      }
+
+      if (act !== 'approve') {
+        return res.status(400).json({
+          success: false,
+          message: `Unsupported action '${action}'.`
+        });
+      }
+
+      const allUsers = await listAllSanitizedUnifiedUsers();
+
+      const commitRes = await defaultRoleApplicationsStore.prepareAndCommitApproval({
+        idOrTracking: id,
+        existingUsers: allUsers,
+        actorId: requestorId,
+        actorName: requestorName,
+        provisionAccount: async ({
+          application,
+          canonicalRoleUniqueId,
+          approvedRole,
+          departmentCode,
+          existingMatchedUser
+        }) => {
+          const roleType = normalizeApplicationRoleType(application.roleType);
+          const roleCfg = APPLICATION_ROLE_CONFIGS[roleType];
+          const requiredTerrScope = getRequiredTerritoryScopeForRole(approvedRole);
+          const isDeliveryAdminApp = roleType === 'delivery_admin';
+
+          const buildGeoAddress = (userId: string) => ({
+            id: `addr-app-${Date.now()}`,
+            userId,
+            title: roleCfg.appliedPosition,
+            userType: approvedRole,
+            division: application.division,
+            divisionId: application.divisionId,
+            district: application.district,
+            districtId: application.districtId,
+            upazila: application.upazila || '',
+            upazilaId: application.upazilaId,
+            zoneId: application.zoneId,
+            zoneName: application.zoneName,
+            unionName: application.unionName || '',
+            area: application.serviceAreaName || application.villagePara || application.fullAddress || application.district,
+            postalCode: '1000',
+            fullServiceAddress: application.fullAddress || [application.upazila, application.district, application.division].filter(Boolean).join(', '),
+            isMandatoryServiceAddress: true,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          });
+
+          let targetUserId = '';
+          let passwordSetupRequired = false;
+
+          if (existingMatchedUser) {
+            targetUserId = existingMatchedUser.id;
+            const mergedRoles = normalizeRoleList(
+              [...(existingMatchedUser.roles || [existingMatchedUser.primaryRole]), approvedRole],
+              approvedRole
+            );
+            const updates: Record<string, any> = {
+              accountStatus: 'active',
+              verificationStatus: 'verified',
+              primaryRole: approvedRole,
+              roles: mergedRoles,
+              departmentCode,
+              appliedPosition: application.appliedPosition,
+              operationalDesignation: isDeliveryAdminApp ? 'Delivery Admin' : undefined,
+              nationalId: application.nationalId || existingMatchedUser.nationalId,
+              dateOfBirth: application.dateOfBirth || existingMatchedUser.dateOfBirth,
+              gender: application.gender || existingMatchedUser.gender,
+              vehicleType: application.vehicleType || existingMatchedUser.vehicleType,
+              vehicleRegNumber: application.vehicleRegNumber || existingMatchedUser.vehicleRegNumber,
+              drivingLicenseNumber: application.drivingLicenseNumber || existingMatchedUser.drivingLicenseNumber
+            };
+
+            if (requiredTerrScope) {
+              updates.divisionId = application.divisionId;
+              updates.divisionName = application.division;
+              updates.districtId = requiredTerrScope === 'division' ? '' : application.districtId;
+              updates.districtName = requiredTerrScope === 'division' ? '' : application.district;
+              updates.upazilaId = requiredTerrScope === 'upazila_zone' ? application.upazilaId : '';
+              updates.upazilaName = requiredTerrScope === 'upazila_zone' ? application.upazila : '';
+              updates.zoneId = requiredTerrScope === 'upazila_zone' ? (application.zoneId || application.upazilaId) : '';
+              updates.zoneName = requiredTerrScope === 'upazila_zone' ? application.zoneName : '';
+              updates.mandatoryAddress = {
+                ...(existingMatchedUser.mandatoryAddress || {}),
+                ...buildGeoAddress(existingMatchedUser.id)
+              };
+            } else if (!existingMatchedUser.mandatoryAddress?.division && application.division) {
+              updates.mandatoryAddress = {
+                ...(existingMatchedUser.mandatoryAddress || {}),
+                ...buildGeoAddress(existingMatchedUser.id)
+              };
+            }
+
+            const upRes = await updateUnifiedUserProfile({
+              targetId: existingMatchedUser.id,
+              updates,
+              allowAdminFields: true,
+              actorId: requestorId,
+              actorName: requestorName
+            });
+            if (!upRes.success || !upRes.user) {
+              return {
+                success: false,
+                statusCode: upRes.statusCode || 400,
+                message: upRes.message || 'Existing user update failed.'
+              };
+            }
+          } else {
+            const tempSecret = generateStrongTemporaryPassword();
+            passwordSetupRequired = true;
+
+            if (roleType === 'delivery_rider') {
+              const syntheticEmail =
+                application.email || `${canonicalRoleUniqueId.toLowerCase()}@rider.aponbazar.local`;
+              const riderRes = await serverStaffAccountsAuthStore.createAccount({
+                roleGroup: 'rider',
+                username: canonicalRoleUniqueId,
+                permanentMemberId: canonicalRoleUniqueId,
+                aponUniqueId: canonicalRoleUniqueId,
+                email: syntheticEmail,
+                fullName: application.fullName,
+                mobileNumber: application.mobileNumber,
+                password: tempSecret,
+                forceChangeOnNextLogin: true,
+                vehicleType: application.vehicleType || 'Motorcycle',
+                vehicleRegNumber: application.vehicleRegNumber,
+                drivingLicenseNumber: application.drivingLicenseNumber,
+                division: application.division,
+                divisionId: application.divisionId,
+                district: application.district,
+                districtId: application.districtId,
+                upazila: application.upazila,
+                upazilaId: application.upazilaId,
+                zoneId: application.zoneId || application.upazilaId,
+                zoneName: application.zoneName,
+                unionName: application.unionName,
+                area: application.fullAddress,
+                nationalId: application.nationalId,
+                dateOfBirth: application.dateOfBirth,
+                gender: application.gender,
+                actorId: requestorId,
+                actorName: requestorName
+              });
+              if (!riderRes.success || !riderRes.account) {
+                return {
+                  success: false,
+                  statusCode: riderRes.statusCode || 400,
+                  message: riderRes.message || 'Failed to provision delivery rider account.'
+                };
+              }
+              targetUserId = riderRes.account.id;
+            } else {
+              const createRes = await serverGeneralUsersProfileStore.createUser({
+                username: canonicalRoleUniqueId,
+                aponUniqueId: canonicalRoleUniqueId,
+                permanentMemberId: canonicalRoleUniqueId,
+                fullName: application.fullName,
+                mobileNumber: application.mobileNumber,
+                email: application.email || undefined,
+                password: tempSecret,
+                mustChangePassword: true,
+                primaryRole: approvedRole,
+                roles: [approvedRole],
+                accountStatus: 'active',
+                verificationStatus: 'verified',
+                departmentCode,
+                appliedPosition: application.appliedPosition,
+                operationalDesignation: isDeliveryAdminApp ? 'Delivery Admin' : undefined,
+                nationalId: application.nationalId,
+                dateOfBirth: application.dateOfBirth,
+                gender: application.gender,
+                divisionId: application.divisionId,
+                districtId: application.districtId,
+                upazilaId: application.upazilaId,
+                zoneId: application.zoneId || application.upazilaId,
+                zoneName: application.zoneName,
+                mandatoryAddress: buildGeoAddress(`usr-${approvedRole}`)
+              });
+              if (!createRes.success || !createRes.user) {
+                return {
+                  success: false,
+                  statusCode: createRes.statusCode || 400,
+                  message: createRes.message || 'Failed to provision role account.'
+                };
+              }
+              targetUserId = createRes.user.id;
+            }
+          }
+
+          // Persist authoritative department assignment
+          const deptRes = await defaultDepartmentGovernanceStore.assignUserDepartment({
+            userId: targetUserId,
+            departmentCode,
+            isPrimary: true,
+            actorId: requestorId,
+            actorName: requestorName,
+            actorRole: 'super_admin'
+          });
+          if (!deptRes.success) {
+            return {
+              success: false,
+              statusCode: deptRes.statusCode || 400,
+              message: deptRes.message || 'Failed to assign department.'
+            };
+          }
+
+          // Persist strict geographic territory for divisional / district / upazila / delivery_admin
+          if (requiredTerrScope) {
+            const terrRes = await defaultDepartmentGovernanceStore.assignUserTerritory({
+              userId: targetUserId,
+              roleCode: approvedRole,
+              scopeLevel: requiredTerrScope,
+              divisionId: application.divisionId,
+              divisionName: application.division,
+              districtId: requiredTerrScope === 'division' ? undefined : application.districtId,
+              districtName: requiredTerrScope === 'division' ? undefined : application.district,
+              upazilaId: requiredTerrScope === 'upazila_zone' ? application.upazilaId : undefined,
+              upazilaName: requiredTerrScope === 'upazila_zone' ? application.upazila : undefined,
+              zoneId: requiredTerrScope === 'upazila_zone' ? (application.zoneId || application.upazilaId) : undefined,
+              zoneName: requiredTerrScope === 'upazila_zone' ? application.zoneName : undefined,
+              actorId: requestorId,
+              actorName: requestorName,
+              actorRole: 'super_admin'
+            });
+            if (!terrRes.success) {
+              return {
+                success: false,
+                statusCode: terrRes.statusCode || 400,
+                message: terrRes.message || 'Failed to assign territory.'
+              };
+            }
+          }
+
+          // CRITICAL: Enforce strict explicit permission boundary for Delivery Admin mapped to upazila_admin.
+          // Grants delivery_rider_ops FULL_ACCESS and explicitly denies unrelated Upazila Admin resources.
+          if (isDeliveryAdminApp) {
+            const resolvedFresh = await resolveUnifiedUserProfile(targetUserId);
+            if (!resolvedFresh?.user) {
+              return {
+                success: false,
+                statusCode: 500,
+                message: 'Provisioned account could not be verified.'
+              };
+            }
+            for (const [resource, flags] of Object.entries(DELIVERY_ADMIN_EXPLICIT_PERMISSIONS) as Array<
+              [GovernanceResourceKey, { view: boolean; manage: boolean; approve: boolean }]
+            >) {
+              const ovRes = await defaultDepartmentGovernanceStore.setUserPermissionOverride({
+                targetUser: resolvedFresh.user,
+                resource,
+                flags,
+                actorId: requestorId,
+                actorName: requestorName,
+                actorRole: 'super_admin'
+              });
+              if (!ovRes.success) {
+                return {
+                  success: false,
+                  statusCode: ovRes.statusCode || 403,
+                  message: ovRes.message || `Failed to enforce permission boundary for ${resource}.`
+                };
+              }
+            }
+          }
+
+          return {
+            success: true,
+            statusCode: 200,
+            message: 'Account provisioned successfully.',
+            userId: targetUserId,
+            passwordSetupRequired
+          };
+        }
+      });
+
+      if (!commitRes.success) {
+        return res.status(commitRes.statusCode).json({
+          success: false,
+          message: commitRes.message
+        });
+      }
+
+      const provisionedProfile = commitRes.assignedUserId
+        ? (await resolveUnifiedUserProfile(commitRes.assignedUserId))?.user
+        : undefined;
+
+      return res.json({
+        success: true,
+        application: commitRes.application,
+        assignedUserId: commitRes.assignedUserId,
+        assignedRoleUniqueId: commitRes.assignedRoleUniqueId,
+        user: provisionedProfile,
+        message: commitRes.message
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'Failed to execute application action',
+        message: err?.message || 'Failed to execute application action'
+      });
+    }
+  });
+
+  /**
+   * DELETE /api/applications/:id
+   * Protected: Super Admin Only
+   */
+  app.delete('/api/applications/:id', verifySuperAdminOnly, async (req, res) => {
+    try {
+      const id = decodeURIComponent(req.params.id || '').trim();
+      const requestorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString().trim();
+      const requestorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
+      const result = await defaultRoleApplicationsStore.deleteApplication({
+        idOrTracking: id,
+        actorId: requestorId,
+        actorName: requestorName
+      });
+      return res.status(result.statusCode).json(result);
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Failed to delete application' });
+    }
   });
 
   /**
@@ -4161,21 +4311,39 @@ Instructions:
       const { identifier, password } = req.body || {};
       const cleanId = String(identifier || '');
       const cleanPw = String(password || '');
+
       const companyRes = await defaultCompanyAccountsAuthStore.authenticate(cleanId, cleanPw);
       if (companyRes.matchedAccountRecord) {
+        if (companyRes.authenticated && companyRes.account) {
+          const enriched = await resolveUnifiedUserProfile(companyRes.account.userId || companyRes.account.companyId);
+          return res.status(companyRes.statusCode).json({
+            ...companyRes,
+            account: enriched ? { ...enriched.user, mustChangePassword: companyRes.mustChangePassword ?? enriched.user.mustChangePassword } : companyRes.account
+          });
+        }
         return res.status(companyRes.statusCode).json(companyRes);
       }
 
       // Check Delivery Rider & Dealer managed credential store
       const staffRes = await serverStaffAccountsAuthStore.authenticateStaff(cleanId, cleanPw);
       if (staffRes.matchedAccountRecord) {
+        if (staffRes.authenticated && staffRes.account) {
+          const enriched = await resolveUnifiedUserProfile(staffRes.account.id);
+          return res.status(staffRes.statusCode).json({
+            ...staffRes,
+            account: enriched ? { ...enriched.user, mustChangePassword: staffRes.mustChangePassword ?? enriched.user.mustChangePassword } : staffRes.account
+          });
+        }
         return res.status(staffRes.statusCode).json(staffRes);
       }
 
       // Check persisted customer accounts (registered via Customer Registration / Binary Tree)
       const custRes = await defaultCustomerLedgerStore.authenticateCustomer(cleanId, cleanPw);
       if (custRes.matchedAccountRecord && custRes.authenticated && custRes.account) {
-        const treePayload = await defaultBinaryTreeStore.getState();
+        const [treePayload, enriched] = await Promise.all([
+          defaultBinaryTreeStore.getState(),
+          resolveUnifiedUserProfile(custRes.account.userId || custRes.account.customerId)
+        ]);
         const summary = await defaultCustomerLedgerStore.getCustomerDashboardSummary({
           targetCustomerId: custRes.account.customerId,
           nodes: treePayload.treeState.nodes,
@@ -4184,7 +4352,7 @@ Instructions:
         return res.status(200).json({
           ...custRes,
           account: {
-            ...custRes.account,
+            ...(enriched ? enriched.user : custRes.account),
             tomokTokenBalance: summary?.tokenSummary.balance ?? 0
           },
           summary
@@ -4197,6 +4365,19 @@ Instructions:
       // Check General Users store (Super Admin, Admin, Customer, Operations Partner, Finance, HR, Network Member)
       const genRes = await serverGeneralUsersProfileStore.authenticateGeneralUser(cleanId, cleanPw);
       if (genRes.matchedAccountRecord) {
+        if (genRes.authenticated && genRes.account) {
+          const enriched = await resolveUnifiedUserProfile(genRes.account.id);
+          return res.status(genRes.statusCode).json({
+            ...genRes,
+            account: enriched
+              ? {
+                  ...enriched.user,
+                  mustChangePassword:
+                    genRes.account.mustChangePassword ?? enriched.user.mustChangePassword
+                }
+              : genRes.account
+          });
+        }
         return res.status(genRes.statusCode).json(genRes);
       }
 
@@ -4336,6 +4517,183 @@ Instructions:
       });
     }
   });
+
+  /**
+   * SECURE CREDENTIAL SETUP FLOW FOR NEWLY APPROVED ACCOUNTS
+   * Never exposes plaintext passwords, password hashes, or unverified tokens.
+   */
+  app.post('/api/auth/request-credential-setup', async (req, res) => {
+    try {
+      const { trackingNumber, applicationId, mobileNumber, otp } = req.body || {};
+      const result = await defaultRoleApplicationsStore.issueCredentialSetupToken({
+        trackingNumberOrApplicationId: String(trackingNumber || applicationId || '').trim(),
+        mobileNumber: String(mobileNumber || '').trim(),
+        otp: String(otp || '').trim()
+      });
+      return res.status(result.statusCode).json(result);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: err?.message || 'Failed to issue credential setup token'
+      });
+    }
+  });
+
+  app.post('/api/auth/complete-password-setup', async (req, res) => {
+    try {
+      const { setupToken, newPassword } = req.body || {};
+      const pw = String(newPassword || '').trim();
+      if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+        return res.status(400).json({
+          success: false,
+          message: 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে এবং অন্তত একটি ইংরেজি অক্ষর ও একটি সংখ্যা থাকতে হবে।'
+        });
+      }
+
+      const tokenRes = await defaultRoleApplicationsStore.verifyAndConsumeSetupToken({
+        setupToken: String(setupToken || '').trim()
+      });
+      if (!tokenRes.success || !tokenRes.userId) {
+        return res.status(tokenRes.statusCode).json(tokenRes);
+      }
+
+      const resolved = await resolveUnifiedUserProfile(tokenRes.userId);
+      if (!resolved) {
+        return res.status(404).json({ success: false, message: 'অনুমোদিত অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' });
+      }
+
+      if (resolved.store === 'staff') {
+        const staffSet = await serverStaffAccountsAuthStore.completeCredentialSetupPassword({
+          targetId: resolved.user.id,
+          newPassword: pw
+        });
+        return res.status(staffSet.statusCode).json(staffSet);
+      }
+      if (resolved.store === 'customer') {
+        const custSet = await defaultCustomerLedgerStore.completeCredentialSetupPassword({
+          targetId: resolved.user.id,
+          newPassword: pw
+        });
+        return res.status(custSet.statusCode).json(custSet);
+      }
+      const genSet = await serverGeneralUsersProfileStore.completeCredentialSetupPassword({
+        targetId: resolved.user.id,
+        newPassword: pw
+      });
+      return res.status(genSet.statusCode).json(genSet);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: err?.message || 'Failed to complete password setup'
+      });
+    }
+  });
+
+  /**
+   * ZONE-SCOPED DELIVERY OPERATIONS ENDPOINTS
+   * Enforces delivery_rider_ops governance permission + strict assigned delivery-zone boundaries
+   * for scoped Delivery Admin (upazila_admin in delivery_rider department) & regional admins.
+   */
+  const enforceDeliveryZoneBoundary = (caller: UserProfile, targetZoneId?: string): { allowed: boolean; message?: string } => {
+    const highest = normalizeUserRole(caller.primaryRole);
+    if (highest === 'super_admin' || highest === 'managing_director') {
+      return { allowed: true };
+    }
+    if (!targetZoneId) {
+      return { allowed: true };
+    }
+    const targetZone = getZoneById(targetZoneId);
+    if (!targetZone) {
+      return { allowed: false, message: `অবৈধ ডেলিভারি জোন '${targetZoneId}'।` };
+    }
+    const callerTerr = resolveAdminTerritoryFromUser(caller);
+    if (highest === 'upazila_admin' || isScopedDeliveryAdmin(caller)) {
+      if (!callerTerr.zoneId && !callerTerr.upazilaId) {
+        return { allowed: false, message: '403 Forbidden: কোনো নির্ধারিত ডেলিভারি জোন বরাদ্দ নেই।' };
+      }
+      if (!isSameZone(targetZone.zone_id, callerTerr.zoneId || callerTerr.upazilaId)) {
+        return {
+          allowed: false,
+          message: `403 Forbidden: আপনি শুধুমাত্র আপনার নির্ধারিত ডেলিভারি জোন (${callerTerr.zoneId || callerTerr.upazilaId}) পরিচালনা করতে পারবেন।`
+        };
+      }
+      return { allowed: true };
+    }
+    if (highest === 'district_admin') {
+      if (!callerTerr.districtId || targetZone.district_id !== callerTerr.districtId) {
+        return { allowed: false, message: '403 Forbidden: নির্ধারিত জেলার বাইরের জোনে প্রবেশাধিকার নেই।' };
+      }
+      return { allowed: true };
+    }
+    if (highest === 'divisional_admin') {
+      if (!callerTerr.divisionId || targetZone.division_id !== callerTerr.divisionId) {
+        return { allowed: false, message: '403 Forbidden: নির্ধারিত বিভাগের বাইরের জোনে প্রবেশাধিকার নেই।' };
+      }
+      return { allowed: true };
+    }
+    return { allowed: false, message: '403 Forbidden: অনুমোদিত ডেলিভারি প্রশাসনিক ক্ষমতা নেই।' };
+  };
+
+  app.get(
+    '/api/delivery/zone-operations',
+    requireGovernancePermission('delivery_rider_ops', 'VIEW'),
+    async (req, res) => {
+      try {
+        const caller = (req as any).verifiedCaller as UserProfile;
+        const requestedZoneId = req.query.zoneId ? String(req.query.zoneId).trim() : undefined;
+        const boundary = enforceDeliveryZoneBoundary(caller, requestedZoneId);
+        if (!boundary.allowed) {
+          return res.status(403).json({
+            success: false,
+            errorCode: 403,
+            message: boundary.message
+          });
+        }
+        const terr = resolveAdminTerritoryFromUser(caller);
+        return res.json({
+          success: true,
+          callerId: caller.id,
+          primaryRole: caller.primaryRole,
+          isScopedDeliveryAdmin: isScopedDeliveryAdmin(caller),
+          assignedZoneId: requestedZoneId || terr.zoneId || terr.upazilaId || null,
+          assignedDistrictId: terr.districtId || null,
+          assignedDivisionId: terr.divisionId || null
+        });
+      } catch (err: any) {
+        return res.status(500).json({ success: false, message: err?.message || 'Failed to inspect delivery zone scope' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/delivery/zone-operations',
+    requireGovernancePermission('delivery_rider_ops', 'MANAGE'),
+    async (req, res) => {
+      try {
+        const caller = (req as any).verifiedCaller as UserProfile;
+        const targetZoneId = String(req.body?.zoneId || '').trim();
+        if (!targetZoneId) {
+          return res.status(400).json({ success: false, message: 'zoneId আবশ্যক।' });
+        }
+        const boundary = enforceDeliveryZoneBoundary(caller, targetZoneId);
+        if (!boundary.allowed) {
+          return res.status(403).json({
+            success: false,
+            errorCode: 403,
+            message: boundary.message
+          });
+        }
+        return res.json({
+          success: true,
+          message: `ডেলিভারি জোন '${targetZoneId}' এর অপারেশন অনুমোদিত ও যাচাইকৃত হয়েছে।`,
+          zoneId: targetZoneId,
+          actorId: caller.id
+        });
+      } catch (err: any) {
+        return res.status(500).json({ success: false, message: err?.message || 'Delivery zone operation failed' });
+      }
+    }
+  );
 
   /**
    * =========================================================================

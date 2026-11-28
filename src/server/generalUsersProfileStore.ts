@@ -16,6 +16,7 @@ import path from 'path';
 import type {
   AccountStatus,
   BusinessType,
+  DepartmentCode,
   Gender,
   KycStatus,
   Language,
@@ -459,12 +460,11 @@ export function createGeneralUsersProfileStore(
         const payload = loadStore();
         const ex = (params.excludeId || '').trim();
         if (params.username) {
-          const uLower = params.username.trim().toLowerCase();
           if (
             payload.users.some(
               (u) =>
                 (!ex || !matchesUserIdentifier(u, ex)) &&
-                (u.username || '').trim().toLowerCase() === uLower
+                matchesUserIdentifier(u, params.username!)
             )
           ) {
             return 'username';
@@ -522,6 +522,11 @@ export function createGeneralUsersProfileStore(
         accountStatus?: AccountStatus;
         verificationStatus?: KycStatus;
         username?: string;
+        aponUniqueId?: string;
+        departmentCode?: DepartmentCode;
+        appliedPosition?: string;
+        operationalDesignation?: string;
+        mustChangePassword?: boolean;
       };
     }): Promise<{
       success: boolean;
@@ -554,10 +559,10 @@ export function createGeneralUsersProfileStore(
           };
         }
 
-        // Validate email if provided
+        // Validate email if provided (allow empty email when user originally had none)
         const nextEmail =
-          up.email !== undefined ? String(up.email).trim().toLowerCase() : existing.email;
-        if (!nextEmail || !isValidEmailAddress(nextEmail)) {
+          up.email !== undefined ? String(up.email).trim().toLowerCase() : (existing.email || '').trim().toLowerCase();
+        if (nextEmail && !isValidEmailAddress(nextEmail)) {
           return {
             success: false,
             statusCode: 400,
@@ -654,14 +659,30 @@ export function createGeneralUsersProfileStore(
           payload.users.some(
             (u) =>
               u.id !== existing.id &&
-              u.username &&
-              u.username.trim().toLowerCase() === nextUsername.toLowerCase()
+              matchesUserIdentifier(u, nextUsername)
           )
         ) {
           return {
             success: false,
             statusCode: 409,
             message: `লগইন আইডি '${nextUsername}' ইতিমধ্যেই ব্যবহৃত হচ্ছে।`
+          };
+        }
+
+        const requestedAponId =
+          params.allowAdminFields && up.aponUniqueId !== undefined
+            ? String(up.aponUniqueId).trim()
+            : '';
+        if (
+          requestedAponId &&
+          payload.users.some(
+            (u) => u.id !== existing.id && matchesUserIdentifier(u, requestedAponId)
+          )
+        ) {
+          return {
+            success: false,
+            statusCode: 409,
+            message: `ইউনিক রোল আইডি '${requestedAponId}' ইতিমধ্যেই অন্য একটি অ্যাকাউন্টে ব্যবহৃত হচ্ছে।`
           };
         }
 
@@ -792,10 +813,10 @@ export function createGeneralUsersProfileStore(
 
         const updated: StoredGeneralUserRecord = {
           ...existing,
-          // Preserve immutable IDs & hierarchy
+          // Preserve immutable IDs & hierarchy (allow Super Admin to link canonical aponUniqueId when approved for a role)
           id: existing.id,
           permanentMemberId: existing.permanentMemberId,
-          aponUniqueId: existing.aponUniqueId,
+          aponUniqueId: requestedAponId || existing.aponUniqueId,
           customerId: existing.customerId,
           binaryCompanyId: existing.binaryCompanyId,
           sponsorId: existing.sponsorId,
@@ -874,6 +895,22 @@ export function createGeneralUsersProfileStore(
               ? String(up.drivingLicenseNumber).trim()
               : existing.drivingLicenseNumber,
           mandatoryAddress: finalAddress,
+          departmentCode:
+            params.allowAdminFields && up.departmentCode !== undefined
+              ? up.departmentCode
+              : existing.departmentCode,
+          appliedPosition:
+            params.allowAdminFields && up.appliedPosition !== undefined
+              ? String(up.appliedPosition).trim() || undefined
+              : existing.appliedPosition,
+          operationalDesignation:
+            params.allowAdminFields && up.operationalDesignation !== undefined
+              ? String(up.operationalDesignation).trim() || undefined
+              : existing.operationalDesignation,
+          mustChangePassword:
+            params.allowAdminFields && up.mustChangePassword !== undefined
+              ? Boolean(up.mustChangePassword)
+              : existing.mustChangePassword,
           // Admin-only fields
           username: nextUsername,
           roles:
@@ -1022,6 +1059,13 @@ export function createGeneralUsersProfileStore(
       sponsorId?: string;
       aponUniqueId?: string;
       permanentMemberId?: string;
+      departmentCode?: DepartmentCode;
+      appliedPosition?: string;
+      operationalDesignation?: string;
+      vehicleType?: string;
+      vehicleRegNumber?: string;
+      drivingLicenseNumber?: string;
+      mustChangePassword?: boolean;
     }): Promise<{
       success: boolean;
       statusCode: number;
@@ -1079,12 +1123,24 @@ export function createGeneralUsersProfileStore(
 
         const username = (params.username || params.aponUniqueId || normMob).trim();
         if (
-          rawPayload.users.some((u) => (u.username || '').trim().toLowerCase() === username.toLowerCase())
+          rawPayload.users.some((u) => matchesUserIdentifier(u, username))
         ) {
           return {
             success: false,
             statusCode: 409,
             message: `লগইন আইডি '${username}' ইতিমধ্যেই ব্যবহৃত হচ্ছে।`
+          };
+        }
+
+        const requestedUniqueId = (params.aponUniqueId || params.permanentMemberId || '').trim();
+        if (
+          requestedUniqueId &&
+          rawPayload.users.some((u) => matchesUserIdentifier(u, requestedUniqueId))
+        ) {
+          return {
+            success: false,
+            statusCode: 409,
+            message: `ইউনিক আইডি '${requestedUniqueId}' ইতিমধ্যেই ব্যবহৃত হচ্ছে।`
           };
         }
 
@@ -1138,8 +1194,14 @@ export function createGeneralUsersProfileStore(
           verificationStatus: params.verificationStatus || 'verified',
           tomokTokenBalance: 0,
           passwordHash: scryptHashPassword(pw),
-          mustChangePassword: false,
+          mustChangePassword: Boolean(params.mustChangePassword ?? false),
           passwordUpdatedAt: nowIso,
+          departmentCode: params.departmentCode,
+          appliedPosition: params.appliedPosition?.trim() || undefined,
+          operationalDesignation: params.operationalDesignation?.trim() || undefined,
+          vehicleType: params.vehicleType?.trim() || undefined,
+          vehicleRegNumber: params.vehicleRegNumber?.trim() || undefined,
+          drivingLicenseNumber: params.drivingLicenseNumber?.trim() || undefined,
           mandatoryAddress: mergeAddress(undefined, params.mandatoryAddress, newId, primaryRole),
           createdAt: nowIso,
           updatedAt: nowIso
@@ -1271,6 +1333,54 @@ export function createGeneralUsersProfileStore(
           success: true,
           statusCode: 200,
           message: `ব্যবহারকারী '${updated.fullName}' এর পাসওয়ার্ড স্থায়ীভাবে আপডেট করা হয়েছে।`,
+          user: sanitizeGeneralUser(updated)
+        };
+      });
+    },
+
+    completeCredentialSetupPassword: async (params: {
+      targetId: string;
+      newPassword: string;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      user?: StoredGeneralUserRecord;
+    }> => {
+      return runWithCrossProcessLock(() => {
+        const rawPayload = loadRawStore();
+        const idx = rawPayload.users.findIndex((u) => matchesUserIdentifier(u, params.targetId));
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' };
+        }
+        const nextPw = String(params.newPassword || '').trim();
+        if (nextPw.length < 8 || !/[A-Za-z]/.test(nextPw) || !/\d/.test(nextPw)) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে এবং অন্তত একটি অক্ষর ও একটি সংখ্যা থাকতে হবে।'
+          };
+        }
+        const nowIso = new Date().toISOString();
+        const target = rawPayload.users[idx];
+        const updated: StoredGeneralUserRecord = {
+          ...target,
+          passwordHash: scryptHashPassword(nextPw),
+          mustChangePassword: false,
+          passwordUpdatedAt: nowIso,
+          updatedAt: nowIso
+        };
+        const nextUsers = [...rawPayload.users];
+        nextUsers[idx] = updated;
+        writeAtomicSync({
+          version: rawPayload.version,
+          updatedAt: nowIso,
+          users: nextUsers
+        });
+        return {
+          success: true,
+          statusCode: 200,
+          message: 'পাসওয়ার্ড সফলভাবে সেট করা হয়েছে। এখন আপনি লগইন করতে পারবেন।',
           user: sanitizeGeneralUser(updated)
         };
       });

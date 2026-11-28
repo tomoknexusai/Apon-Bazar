@@ -307,6 +307,10 @@ export interface UserProfile {
   zoneId?: string;
   zoneName?: string;
   territoryAssignment?: TerritoryAssignment | null;
+  departmentCode?: DepartmentCode;
+  appliedPosition?: string;
+  operationalDesignation?: string;
+  permissionOverrides?: GovernancePermissionOverride[];
   vehicleType?: string;
   vehicleRegNumber?: string;
   motorcycleModel?: string;
@@ -375,9 +379,16 @@ export interface DeliveryRiderProfile {
 }
 
 // =========================================================================
-// APON BAZAR APPLICATION ROLE SYSTEM (District Admin, Upazila Admin / Operational Officer, Delivery Rider)
+// APON BAZAR APPLICATION ROLE SYSTEM (7 Application Roles Mapped Strictly to 12 RBAC Roles)
 // =========================================================================
-export type ApplicationRoleType = 'divisional_admin' | 'district_admin' | 'upazila_admin' | 'delivery_rider';
+export type ApplicationRoleType =
+  | 'delivery_rider'
+  | 'divisional_admin'
+  | 'district_admin'
+  | 'upazila_admin'
+  | 'delivery_admin'
+  | 'hr'
+  | 'accounting';
 export type ApplicationStatus = 'pending' | 'under_review' | 'approved' | 'rejected' | 'suspended' | 'cancelled' | 'Pending' | 'Under Review' | 'Approved' | 'Rejected' | 'Cancelled';
 
 export interface ApplicationAttachment {
@@ -405,11 +416,13 @@ export interface ApplicationHistoryItem {
 }
 
 export interface RoleApplication {
-  id: string; // Tracking ID e.g. APP-ADM-260124 or APP-000001
+  id: string; // Tracking ID e.g. APP-000001
   applicationId?: string; // Standard Application ID e.g. APP-000001
   trackingNumber: string;
   roleType: ApplicationRoleType;
-  appliedPosition?: 'Divisional Admin' | 'District Admin' | 'Upazila Admin / Operational Officer' | 'Delivery Rider' | string;
+  approvedRole?: ApprovedRole;
+  departmentCode?: DepartmentCode;
+  appliedPosition?: string;
   fullName: string;
   applicantName?: string;
   mobileNumber: string;
@@ -419,9 +432,14 @@ export interface RoleApplication {
   gender?: Gender;
   
   // Area Hierarchy Assignment
+  divisionId?: string;
   division: string;
+  districtId?: string;
   district: string;
-  upazila?: string; // Required for upazila_admin and delivery_rider
+  upazilaId?: string;
+  upazila?: string; // Required for upazila_admin, delivery_admin and delivery_rider
+  zoneId?: string;
+  zoneName?: string;
   unionName?: string; // Optional/Required for delivery_rider service area
   villagePara?: string;
   serviceAreaName?: string;
@@ -433,6 +451,7 @@ export interface RoleApplication {
   experienceYears?: string;
   previousExperience?: string;
   statementOfPurpose?: string;
+  relevantSkillOrSoftware?: string;
   
   // Delivery Man specific fields
   vehicleType?: 'Bicycle' | 'Motorcycle' | 'Electric Scooter' | 'Van/Easybike' | 'Foot/Walking' | 'Other';
@@ -465,9 +484,10 @@ export interface RoleApplication {
   internalNotes?: ApplicationInternalNote[];
   history?: ApplicationHistoryItem[];
   
-  // Resulting User Info once approved
+  // Resulting User Info once approved (never includes plaintext password or password hash)
   assignedUserId?: string;
-  assignedRoleUniqueId?: string; // e.g. ADM-DHAKA-01, OPS-DUMURIA-01, DEL-100234
+  assignedRoleUniqueId?: string;
+  passwordSetupRequired?: boolean;
   approvedAt?: string;
   
   applicationDate?: string;
@@ -525,6 +545,20 @@ export interface DeliveryManAreaStat {
   districtName: string;
   upazilaName: string;
   totalActiveDeliveryMen: number;
+  pendingApplicationsCount: number;
+}
+
+export interface DeliveryAdminQuota {
+  zoneId: string;
+  zoneName: string;
+  upazilaName: string;
+  districtName: string;
+  divisionName: string;
+  hasActiveDeliveryAdmin: boolean;
+  activeDeliveryAdminId?: string;
+  activeDeliveryAdminName?: string;
+  activeDeliveryAdminMobile?: string;
+  activeDeliveryAdminMemberId?: string;
   pendingApplicationsCount: number;
 }
 

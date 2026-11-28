@@ -43,13 +43,14 @@ import {
   DEFAULT_SPECIAL_EMERGENCY_CHARGE,
   formatWeightDisplay
 } from '../../lib/deliveryWeightCalculator';
-import { isImmutableSuperAdmin, normalizeUserRole } from '../../lib/rbac';
+import { isImmutableSuperAdmin, isScopedDeliveryAdmin, normalizeUserRole } from '../../lib/rbac';
 import {
   getAllDeliveryZones,
   getStoredZoneRateConfig,
   saveStoredZoneRateConfig,
   saveZoneOverride,
   getZoneByUpazila,
+  isSameZone,
   resolveStrictUserZone,
   DeliveryZone,
   ZoneDeliveryRateConfig
@@ -131,14 +132,19 @@ export const DeliveryChargeManagement: React.FC = () => {
     );
   }, [currentUser]);
 
+  const scopedDeliveryAdmin = useMemo(() => isScopedDeliveryAdmin(currentUser), [currentUser]);
   const isAuthorized = isSuperAdmin || isZoneAdmin;
 
   const zoneAdminZone = useMemo(() => {
     return currentUser ? resolveStrictUserZone(currentUser) : null;
   }, [currentUser]);
 
-  // Main navigation tab
+  // Main navigation tab (Scoped Delivery Admin strictly locked to delivery_zones / order_override)
   const [activeTab, setActiveTab] = useState<ManagementTab>('delivery_zones');
+  const effectiveActiveTab: ManagementTab =
+    scopedDeliveryAdmin && activeTab !== 'delivery_zones' && activeTab !== 'order_override'
+      ? 'delivery_zones'
+      : activeTab;
 
   // Zone Foundation State (1 Upazila = 1 Zone)
   const [zoneRateConfig, setZoneRateConfig] = useState<ZoneDeliveryRateConfig>(() => getStoredZoneRateConfig());
@@ -227,16 +233,32 @@ export const DeliveryChargeManagement: React.FC = () => {
   const [simMode, setSimMode] = useState<DeliveryMode | 'auto'>('auto');
   const [simPricingCategory, setSimPricingCategory] = useState<DeliveryPricingCategory | 'auto'>('auto');
 
-  // Selected order for manual override
+  // Selected order for manual override (restricted to assigned zone for Delivery/Zone Admins)
   const targetOrder = useMemo(() => {
     if (!overrideOrderId.trim()) return null;
-    return orders.find(
-      o =>
+    const found = orders.find(
+      (o) =>
         o.id.toLowerCase() === overrideOrderId.trim().toLowerCase() ||
         o.invoiceNumber?.toLowerCase() === overrideOrderId.trim().toLowerCase() ||
         o.customerPhone?.includes(overrideOrderId.trim())
     );
-  }, [overrideOrderId, orders]);
+    if (!found) return null;
+    if (!isSuperAdmin && zoneAdminZone) {
+      const matchesZoneId =
+        isSameZone(
+          found.deliverySnapshot?.destinationZoneId || found.shippingAddress?.zoneId || found.shippingAddress?.upazilaId,
+          zoneAdminZone.zone_id
+        ) ||
+        isSameZone(found.deliverySnapshot?.originZoneId, zoneAdminZone.zone_id);
+      const matchesUpazila =
+        (found.shippingAddress?.upazila || found.deliverySnapshot?.upazila || '').trim().toLowerCase() ===
+        zoneAdminZone.upazila_name.trim().toLowerCase();
+      if (!matchesZoneId && !matchesUpazila) {
+        return null;
+      }
+    }
+    return found;
+  }, [overrideOrderId, orders, isSuperAdmin, zoneAdminZone]);
 
   const [isSavingRates, setIsSavingRates] = useState<boolean>(false);
 
@@ -426,12 +448,20 @@ export const DeliveryChargeManagement: React.FC = () => {
   };
 
   const handleToggleZoneStatus = (zoneId: string, currentStatus: 'active' | 'inactive') => {
+    if (!isSuperAdmin && (!zoneAdminZone || !isSameZone(zoneId, zoneAdminZone.zone_id))) {
+      setValidationErrors(['403 Forbidden: শুধুমাত্র নির্ধারিত ডেলিভারি জোন পরিচালনা করা যাবে।']);
+      return;
+    }
     const nextStatus = currentStatus === 'active' ? 'inactive' : 'active';
     saveZoneOverride(zoneId, { status: nextStatus });
     setAllZones(getAllDeliveryZones());
   };
 
   const handleOpenEditZonePoint = (zone: DeliveryZone) => {
+    if (!isSuperAdmin && (!zoneAdminZone || !isSameZone(zone.zone_id, zoneAdminZone.zone_id))) {
+      setValidationErrors(['403 Forbidden: অন্য জোনের জোন পয়েন্ট সম্পাদন অনুমোদিত নয়।']);
+      return;
+    }
     setEditingZonePoint(zone);
     setZonePointEditForm({
       pointName: zone.zone_point_name || '',
@@ -452,6 +482,9 @@ export const DeliveryChargeManagement: React.FC = () => {
 
   const filteredZones = useMemo(() => {
     let list = allZones;
+    if (scopedDeliveryAdmin && zoneAdminZone) {
+      list = list.filter((z) => isSameZone(z.zone_id, zoneAdminZone.zone_id));
+    }
     if (zoneDivisionFilter !== 'all') {
       list = list.filter((z) => z.division_name === zoneDivisionFilter || z.division_id === zoneDivisionFilter);
     }
@@ -471,7 +504,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       );
     }
     return list;
-  }, [allZones, zoneDivisionFilter, zoneDistrictFilter, zoneSearchTerm]);
+  }, [allZones, scopedDeliveryAdmin, zoneAdminZone, zoneDivisionFilter, zoneDistrictFilter, zoneSearchTerm]);
 
   // Live Simulator Calculation
   const simResult = useMemo(() => {
@@ -625,23 +658,25 @@ export const DeliveryChargeManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Emergency Notice Banner */}
-      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Info className="w-5 h-5 text-amber-700 shrink-0" />
-          <div>
-            <h4 className="text-xs font-bold text-amber-900">জরুরি ডেলিভারি নোটিশ ও রুট অ্যালার্ট</h4>
-            <input
-              type="text"
-              value={draftConfig.emergencyNotice || ''}
-              onChange={(e) => setDraftConfig(prev => ({ ...prev, emergencyNotice: e.target.value }))}
-              placeholder="যেমন: অতিবৃষ্টি ও বন্যায় উত্তরাঞ্চলের ডেলিভারি ২৪-৪৮ ঘণ্টা বিলম্বিত হতে পারে..."
-              className="mt-1 w-full text-xs bg-white border border-amber-300 rounded px-2.5 py-1 text-slate-800 focus:outline-emerald-600"
-            />
+      {/* Emergency Notice Banner (Super Admin Global Control Only) */}
+      {isSuperAdmin && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Info className="w-5 h-5 text-amber-700 shrink-0" />
+            <div>
+              <h4 className="text-xs font-bold text-amber-900">জরুরি ডেলিভারি নোটিশ ও রুট অ্যালার্ট</h4>
+              <input
+                type="text"
+                value={draftConfig.emergencyNotice || ''}
+                onChange={(e) => setDraftConfig(prev => ({ ...prev, emergencyNotice: e.target.value }))}
+                placeholder="যেমন: অতিবৃষ্টি ও বন্যায় উত্তরাঞ্চলের ডেলিভারি ২৪-৪৮ ঘণ্টা বিলম্বিত হতে পারে..."
+                className="mt-1 w-full text-xs bg-white border border-amber-300 rounded px-2.5 py-1 text-slate-800 focus:outline-emerald-600"
+              />
+            </div>
           </div>
+          <span className="text-[11px] text-amber-700 shrink-0">গ্রাহক চেকআউট ও ট্র্যাকিংয়ে প্রদর্শিত হবে</span>
         </div>
-        <span className="text-[11px] text-amber-700 shrink-0">গ্রাহক চেকআউট ও ট্র্যাকিংয়ে প্রদর্শিত হবে</span>
-      </div>
+      )}
 
       {/* Status Alerts */}
       {successMsg && (
@@ -670,122 +705,132 @@ export const DeliveryChargeManagement: React.FC = () => {
           type="button"
           onClick={() => setActiveTab('delivery_zones')}
           className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'delivery_zones'
+            effectiveActiveTab === 'delivery_zones'
               ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
           <Compass className="w-4 h-4 text-emerald-600" />
-          ১ উপজেলা = ১ ডেলিভারি জোন ও রেট পলিসি ({allZones.length})
+          {scopedDeliveryAdmin
+            ? `নির্ধারিত ডেলিভারি জোন ও রেট (${zoneAdminZone?.zone_name_bn || 'Zone'})`
+            : `১ উপজেলা = ১ ডেলিভারি জোন ও রেট পলিসি (${allZones.length})`}
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('operation_offices')}
-          className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'operation_offices'
-              ? 'bg-white border-t-2 border-indigo-600 font-bold text-indigo-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Building2 className="w-4 h-4 text-indigo-600" />
-          অপারেশন অফিস ও অফিসার নিয়োগ
-        </button>
+        {!scopedDeliveryAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveTab('operation_offices')}
+              className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
+                effectiveActiveTab === 'operation_offices'
+                  ? 'bg-white border-t-2 border-indigo-600 font-bold text-indigo-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Building2 className="w-4 h-4 text-indigo-600" />
+              অপারেশন অফিস ও অফিসার নিয়োগ
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('courier_and_local_heavy')}
-          className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'courier_and_local_heavy'
-              ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Scale className="w-4 h-4" />
-          কুরিয়ার (০–১০ কেজি) ও লোকাল হেভি (১০–৫০ কেজি)
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('courier_and_local_heavy')}
+              className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
+                effectiveActiveTab === 'courier_and_local_heavy'
+                  ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Scale className="w-4 h-4" />
+              কুরিয়ার (০–১০ কেজি) ও লোকাল হেভি (১০–৫০ কেজি)
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('cargo_and_air')}
-          className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'cargo_and_air'
-              ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Truck className="w-4 h-4" />
-          হেভি কার্গো, রোড ও এয়ার ফ্রেইট
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('cargo_and_air')}
+              className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
+                effectiveActiveTab === 'cargo_and_air'
+                  ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Truck className="w-4 h-4" />
+              হেভি কার্গো, রোড ও এয়ার ফ্রেইট
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('dealer_points')}
-          className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'dealer_points'
-              ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <MapPin className="w-4 h-4" />
-          ডিলার পয়েন্ট হাব ({draftConfig.dealerPoints?.length || 0})
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('dealer_points')}
+              className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
+                effectiveActiveTab === 'dealer_points'
+                  ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <MapPin className="w-4 h-4" />
+              ডিলার পয়েন্ট হাব ({draftConfig.dealerPoints?.length || 0})
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('rider_incentives')}
-          className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'rider_incentives'
-              ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Bike className="w-4 h-4" />
-          রাইডার প্রণোদনা ও সেটেলমেন্ট
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('rider_incentives')}
+              className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
+                effectiveActiveTab === 'rider_incentives'
+                  ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Bike className="w-4 h-4" />
+              রাইডার প্রণোদনা ও সেটেলমেন্ট
+            </button>
+          </>
+        )}
 
         <button
           type="button"
           onClick={() => setActiveTab('order_override')}
           className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'order_override'
+            effectiveActiveTab === 'order_override'
               ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
           <Edit3 className="w-4 h-4" />
-          অর্ডার চার্জ ওভাররাইড
+          {scopedDeliveryAdmin ? 'জোন অর্ডার চার্জ ওভাররাইড' : 'অর্ডার চার্জ ওভাররাইড'}
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('rate_simulator')}
-          className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'rate_simulator'
-              ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Calculator className="w-4 h-4" />
-          লাইভ রেট সিমুলেটর
-        </button>
+        {!scopedDeliveryAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveTab('rate_simulator')}
+              className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
+                effectiveActiveTab === 'rate_simulator'
+                  ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Calculator className="w-4 h-4" />
+              লাইভ রেট সিমুলেটর
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('audit_logs')}
-          className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
-            activeTab === 'audit_logs'
-              ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <History className="w-4 h-4" />
-          অডিট লগ
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('audit_logs')}
+              className={`px-4 py-2.5 rounded-t-lg transition whitespace-nowrap flex items-center gap-2 ${
+                effectiveActiveTab === 'audit_logs'
+                  ? 'bg-white border-t-2 border-emerald-600 font-bold text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <History className="w-4 h-4" />
+              অডিট লগ
+            </button>
+          </>
+        )}
       </div>
 
       {/* TAB 0: DELIVERY ZONES & RATES POLICY (1 UPAZILA = 1 ZONE) */}
-      {activeTab === 'delivery_zones' && (
+      {effectiveActiveTab === 'delivery_zones' && (
         <div className="space-y-6">
           {/* Section 1: Foundation Overview Banner */}
           <div className="bg-gradient-to-r from-emerald-900 via-teal-900 to-slate-900 text-white rounded-2xl p-6 shadow-md border border-emerald-700/50 relative overflow-hidden">
@@ -852,8 +897,9 @@ export const DeliveryChargeManagement: React.FC = () => {
             </div>
           </div>
 
-          {/* Section 2: Super Admin Configurable Delivery Rates (Not Hardcoded) */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
+          {/* Section 2: Super Admin Configurable Delivery Rates (Super Admin Only) */}
+          {isSuperAdmin && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -1016,9 +1062,12 @@ export const DeliveryChargeManagement: React.FC = () => {
               </div>
             </div>
           </div>
+          )}
 
-          {/* Section 2B: Independent Within-Zone, Out-of-Zone & Special/Emergency Policies + Zone Admin Overrides */}
+          {/* Section 2B: Global Policies (Super Admin Only) + Per-Zone Override Editor (Super Admin & Zone Admin) */}
           <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-5">
+            {isSuperAdmin && (
+              <>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -1284,6 +1333,8 @@ export const DeliveryChargeManagement: React.FC = () => {
                 </div>
               </div>
             </div>
+              </>
+            )}
 
             {/* Per-Zone Override Editor */}
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 text-xs">
@@ -1417,52 +1468,54 @@ export const DeliveryChargeManagement: React.FC = () => {
               </span>
             </div>
 
-            {/* Filter and Search Bar */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                <input
-                  type="text"
-                  placeholder="উপজেলা, জেলা বা জোন নাম দিয়ে খুঁজুন (যেমন: ঠাকুরগাঁও সদর)..."
-                  value={zoneSearchTerm}
-                  onChange={(e) => setZoneSearchTerm(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl bg-slate-50 text-slate-900 focus:bg-white focus:outline-emerald-600"
-                />
-              </div>
+            {/* Filter and Search Bar (Hidden when locked to single Delivery Zone) */}
+            {!scopedDeliveryAdmin && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <input
+                    type="text"
+                    placeholder="উপজেলা, জেলা বা জোন নাম দিয়ে খুঁজুন (যেমন: ঠাকুরগাঁও সদর)..."
+                    value={zoneSearchTerm}
+                    onChange={(e) => setZoneSearchTerm(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl bg-slate-50 text-slate-900 focus:bg-white focus:outline-emerald-600"
+                  />
+                </div>
 
-              <div>
-                <select
-                  value={zoneDivisionFilter}
-                  onChange={(e) => setZoneDivisionFilter(e.target.value)}
-                  className="w-full py-2 px-3 text-xs border border-slate-300 rounded-xl bg-slate-50 text-slate-900 focus:bg-white focus:outline-emerald-600 font-semibold"
-                >
-                  <option value="all">-- সকল বিভাগ ({allZones.length} জোন) --</option>
-                  <option value="রংপুর">রংপুর বিভাগ</option>
-                  <option value="ঢাকা">ঢাকা বিভাগ</option>
-                  <option value="চট্টগ্রাম">চট্টগ্রাম বিভাগ</option>
-                  <option value="রাজশাহী">রাজশাহী বিভাগ</option>
-                  <option value="খুলনা">খুলনা বিভাগ</option>
-                  <option value="বরিশাল">বরিশাল বিভাগ</option>
-                  <option value="সিলেট">সিলেট বিভাগ</option>
-                  <option value="ময়মনসিংহ">ময়মনসিংহ বিভাগ</option>
-                </select>
-              </div>
+                <div>
+                  <select
+                    value={zoneDivisionFilter}
+                    onChange={(e) => setZoneDivisionFilter(e.target.value)}
+                    className="w-full py-2 px-3 text-xs border border-slate-300 rounded-xl bg-slate-50 text-slate-900 focus:bg-white focus:outline-emerald-600 font-semibold"
+                  >
+                    <option value="all">-- সকল বিভাগ ({allZones.length} জোন) --</option>
+                    <option value="রংপুর">রংপুর বিভাগ</option>
+                    <option value="ঢাকা">ঢাকা বিভাগ</option>
+                    <option value="চট্টগ্রাম">চট্টগ্রাম বিভাগ</option>
+                    <option value="রাজশাহী">রাজশাহী বিভাগ</option>
+                    <option value="খুলনা">খুলনা বিভাগ</option>
+                    <option value="বরিশাল">বরিশাল বিভাগ</option>
+                    <option value="সিলেট">সিলেট বিভাগ</option>
+                    <option value="ময়মনসিংহ">ময়মনসিংহ বিভাগ</option>
+                  </select>
+                </div>
 
-              <div>
-                <select
-                  value={zoneDistrictFilter}
-                  onChange={(e) => setZoneDistrictFilter(e.target.value)}
-                  className="w-full py-2 px-3 text-xs border border-slate-300 rounded-xl bg-slate-50 text-slate-900 focus:bg-white focus:outline-emerald-600 font-semibold"
-                >
-                  <option value="all">-- সকল জেলা --</option>
-                  {Array.from(new Set(allZones.map((z) => z.district_name))).sort().map((d) => (
-                    <option key={d} value={d}>
-                      {d} জেলা
-                    </option>
-                  ))}
-                </select>
+                <div>
+                  <select
+                    value={zoneDistrictFilter}
+                    onChange={(e) => setZoneDistrictFilter(e.target.value)}
+                    className="w-full py-2 px-3 text-xs border border-slate-300 rounded-xl bg-slate-50 text-slate-900 focus:bg-white focus:outline-emerald-600 font-semibold"
+                  >
+                    <option value="all">-- সকল জেলা --</option>
+                    {Array.from(new Set(allZones.map((z) => z.district_name))).sort().map((d) => (
+                      <option key={d} value={d}>
+                        {d} জেলা
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Zones Table */}
             <div className="overflow-x-auto max-h-[500px] overflow-y-auto border border-slate-200 rounded-xl">
@@ -1610,12 +1663,12 @@ export const DeliveryChargeManagement: React.FC = () => {
       )}
 
       {/* TAB: OPERATION OFFICES & ZONE MAPPING */}
-      {activeTab === 'operation_offices' && (
+      {effectiveActiveTab === 'operation_offices' && (
         <OperationOfficeManagement />
       )}
 
       {/* TAB 1: COURIER & LOCAL HEAVY */}
-      {activeTab === 'courier_and_local_heavy' && (
+      {effectiveActiveTab === 'courier_and_local_heavy' && (
         <div className="space-y-6">
           {/* Section A: Normal Courier Slabs (0–10 KG) */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
@@ -1818,7 +1871,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       )}
 
       {/* TAB 2: CARGO, ROAD & AIR TRANSPORT */}
-      {activeTab === 'cargo_and_air' && (
+      {effectiveActiveTab === 'cargo_and_air' && (
         <div className="space-y-6">
           {/* Section A: Heavy Cargo Tiers (50+ KG) */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
@@ -2034,7 +2087,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       )}
 
       {/* TAB 3: DEALER POINTS */}
-      {activeTab === 'dealer_points' && (
+      {effectiveActiveTab === 'dealer_points' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
             <div>
@@ -2382,7 +2435,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       )}
 
       {/* TAB 4: RIDER INCENTIVES & SETTLEMENT */}
-      {activeTab === 'rider_incentives' && (
+      {effectiveActiveTab === 'rider_incentives' && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-3">
             <Bike className="w-4 h-4 text-emerald-600" />
@@ -2477,7 +2530,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       )}
 
       {/* TAB 5: ORDER DELIVERY OVERRIDE */}
-      {activeTab === 'order_override' && (
+      {effectiveActiveTab === 'order_override' && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -2595,7 +2648,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       )}
 
       {/* TAB 6: RATE SIMULATOR */}
-      {activeTab === 'rate_simulator' && (
+      {effectiveActiveTab === 'rate_simulator' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-1 bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-3">
@@ -2802,7 +2855,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       )}
 
       {/* TAB 7: AUDIT LOGS */}
-      {activeTab === 'audit_logs' && (
+      {effectiveActiveTab === 'audit_logs' && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-3">
             <History className="w-4 h-4 text-emerald-600" />

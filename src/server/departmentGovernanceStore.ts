@@ -1053,6 +1053,38 @@ export function createDepartmentGovernanceStore(
       });
     },
 
+    async rollbackUserProvisioningGovernance(userId: string, reason?: string): Promise<void> {
+      const cleanId = String(userId || '').trim();
+      if (!cleanId) return;
+      return withLock(() => {
+        const payload = readPayloadUnsafe();
+        const prevDept = payload.departmentAssignments.length;
+        const prevTerr = payload.territoryAssignments.length;
+        const prevOv = payload.permissionOverrides.length;
+
+        payload.departmentAssignments = payload.departmentAssignments.filter((d) => d.userId !== cleanId);
+        payload.territoryAssignments = payload.territoryAssignments.filter((t) => t.userId !== cleanId);
+        payload.permissionOverrides = payload.permissionOverrides.filter((o) => o.userId !== cleanId);
+
+        const changed =
+          payload.departmentAssignments.length !== prevDept ||
+          payload.territoryAssignments.length !== prevTerr ||
+          payload.permissionOverrides.length !== prevOv;
+
+        if (changed) {
+          appendAuditUnsafe(payload, {
+            actorId: FIXED_ROOT_SUPER_ADMIN_ID,
+            actorName: 'System Rollback Guard',
+            actorRole: 'super_admin',
+            targetUserId: cleanId,
+            action: 'PROVISIONING_GOVERNANCE_ROLLED_BACK',
+            details: reason || `Rolled back partial governance assignments for '${cleanId}' after provisioning failure.`
+          });
+          writePayloadUnsafe(payload);
+        }
+      });
+    },
+
     async getState(): Promise<DepartmentGovernanceStorePayload> {
       return withLock(() => {
         const payload = readPayloadUnsafe();

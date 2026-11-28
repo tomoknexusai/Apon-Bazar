@@ -707,8 +707,33 @@ export function createCustomerLedgerStore(customStorePath?: string) {
             ? normalizeRoleList(existing.roles, nextPrimaryRole)
             : existing.roles;
 
+        const adminExtraFields: Record<string, any> = params.allowAdminFields
+          ? {
+              ...(up.aponUniqueId !== undefined && String(up.aponUniqueId).trim()
+                ? { aponUniqueId: String(up.aponUniqueId).trim() }
+                : {}),
+              ...(up.departmentCode !== undefined ? { departmentCode: up.departmentCode } : {}),
+              ...(up.appliedPosition !== undefined
+                ? { appliedPosition: String(up.appliedPosition).trim() || undefined }
+                : {}),
+              ...(up.operationalDesignation !== undefined
+                ? { operationalDesignation: String(up.operationalDesignation).trim() || undefined }
+                : {}),
+              ...(up.vehicleType !== undefined
+                ? { vehicleType: String(up.vehicleType).trim() || undefined }
+                : {}),
+              ...(up.vehicleRegNumber !== undefined
+                ? { vehicleRegNumber: String(up.vehicleRegNumber).trim() || undefined }
+                : {}),
+              ...(up.drivingLicenseNumber !== undefined
+                ? { drivingLicenseNumber: String(up.drivingLicenseNumber).trim() || undefined }
+                : {})
+            }
+          : {};
+
         const updated: PersistedCustomerAuthRecord = {
           ...existing,
+          ...adminExtraFields,
           fullName: nextFullName,
           email: nextEmail,
           mobileNumber: nextMobile,
@@ -1379,6 +1404,51 @@ export function createCustomerLedgerStore(customStorePath?: string) {
           success: true,
           statusCode: 200,
           message: `কাস্টমার '${updated.fullName}' এর পাসওয়ার্ড স্থায়ীভাবে আপডেট করা হয়েছে।`
+        };
+      });
+    },
+
+    completeCredentialSetupPassword: async (params: {
+      targetId: string;
+      newPassword: string;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+    }> => {
+      return runWithLock(() => {
+        const cleanId = (params.targetId || '').trim().toLowerCase();
+        const nextPw = String(params.newPassword || '').trim();
+        const payload = loadFromDisk();
+        const idx = payload.customerAccounts.findIndex(
+          (a) =>
+            a.userId.toLowerCase() === cleanId ||
+            a.customerId.toLowerCase() === cleanId ||
+            a.username.toLowerCase() === cleanId
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'কাস্টমার অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' };
+        }
+        if (nextPw.length < 8 || !/[A-Za-z]/.test(nextPw) || !/\d/.test(nextPw)) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে এবং অন্তত একটি অক্ষর ও একটি সংখ্যা থাকতে হবে।'
+          };
+        }
+        const target = payload.customerAccounts[idx];
+        const updated: PersistedCustomerAuthRecord = {
+          ...target,
+          passwordHash: scryptHashPassword(nextPw),
+          updatedAt: new Date().toISOString()
+        };
+        const nextAccounts = [...payload.customerAccounts];
+        nextAccounts[idx] = updated;
+        savePayload({ ...payload, customerAccounts: nextAccounts });
+        return {
+          success: true,
+          statusCode: 200,
+          message: 'পাসওয়ার্ড সফলভাবে সেট করা হয়েছে। এখন আপনি লগইন করতে পারবেন।'
         };
       });
     },
