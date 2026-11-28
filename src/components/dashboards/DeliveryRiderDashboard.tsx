@@ -74,14 +74,14 @@ export const DeliveryRiderDashboard: React.FC = () => {
   const [failureReasonMap, setFailureReasonMap] = useState<Record<string, string>>({});
   const [activeFailureOrderId, setActiveFailureOrderId] = useState<string | null>(null);
 
-  // Orders assigned to this rider
+  // Orders strictly assigned to this rider (never leak unassigned or unapproved out-of-zone orders)
   const riderAssignedOrders = orders.filter((o) => {
-    const isAssigned =
-      o.assignedDeliveryRiderId === currentUser?.id ||
-      o.logistics?.riderId === currentUser?.id ||
-      // Fallback for demo when user is the demo rider
-      (currentUser?.primaryRole === 'delivery_rider' && !o.assignedDeliveryRiderId);
-    return isAssigned;
+    if (!currentUser?.id) return false;
+    return (
+      o.assignedDeliveryRiderId === currentUser.id ||
+      o.assignmentLock?.lockedRiderId === currentUser.id ||
+      o.logistics?.riderId === currentUser.id
+    );
   });
 
   // Pending acceptance tasks (Waiting for Rider to Accept or Reject)
@@ -173,9 +173,10 @@ export const DeliveryRiderDashboard: React.FC = () => {
                 <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
                   নির্ধারিত রাইডার ডেলিভারি জোন (Registered Rider Zone)
                 </span>
-                <h3 className="text-xl font-black text-white flex items-center gap-2">
+                <h3 className="text-xl font-black text-white flex flex-wrap items-center gap-2">
                   <span>{riderZone.zone_name_bn}</span>
-                  <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-sky-400/20 text-sky-200 border border-sky-400/40">
+                  <span aria-hidden="true" className="text-sky-400">·</span>
+                  <span className="text-xs font-mono font-bold text-sky-200 tabular-nums">
                     Zone ID: {riderZone.zone_id}
                   </span>
                 </h3>
@@ -238,13 +239,13 @@ export const DeliveryRiderDashboard: React.FC = () => {
 
       {/* NEW: Incoming Delivery Task Requests (Accept / Reject) */}
       {pendingRequests.length > 0 && (
-        <div className="bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-600 rounded-3xl p-6 shadow-md space-y-4 animate-pulse">
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400 dark:border-amber-600 rounded-3xl p-6 shadow-md space-y-4">
           <div className="flex items-center justify-between border-b border-amber-200 dark:border-amber-800 pb-3">
             <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200 font-black text-base">
               <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0" />
-              <h3>নতুন ডেলিভারি টাস্ক অনুরোধ ({pendingRequests.length} টি অপেক্ষমাণ)</h3>
+              <h3 className="tabular-nums">নতুন ডেলিভারি টাস্ক অনুরোধ ({pendingRequests.length} টি অপেক্ষমাণ)</h3>
             </div>
-            <span className="px-3 py-1 bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-100 font-extrabold rounded-full text-xs font-mono">
+            <span className="text-amber-900 dark:text-amber-200 font-extrabold text-xs font-mono uppercase">
               Action Required
             </span>
           </div>
@@ -395,7 +396,7 @@ export const DeliveryRiderDashboard: React.FC = () => {
           <span className="text-neutral-500 dark:text-neutral-400 text-xs font-semibold">
             অ্যাসাইনকৃত পার্সেল
           </span>
-          <p className="text-2xl font-black text-neutral-900 dark:text-white font-mono">
+          <p className="text-2xl font-black text-neutral-900 dark:text-white font-mono tabular-nums">
             {activeDeliveries.length} টি
           </p>
           <span className="text-[10px] text-emerald-600 font-medium">ইন-ট্রানজিট / পেন্ডিং</span>
@@ -405,7 +406,7 @@ export const DeliveryRiderDashboard: React.FC = () => {
           <span className="text-neutral-500 dark:text-neutral-400 text-xs font-semibold">
             হাতে থাকা COD ক্যাশ
           </span>
-          <p className="text-2xl font-black text-amber-600 font-mono">
+          <p className="text-2xl font-black text-amber-600 font-mono tabular-nums">
             ৳ {totalCodCollected.toLocaleString()}
           </p>
           <span className="text-[10px] text-neutral-400">ডিলারে জমাযোগ্য</span>
@@ -415,7 +416,7 @@ export const DeliveryRiderDashboard: React.FC = () => {
           <span className="text-neutral-500 dark:text-neutral-400 text-xs font-semibold">
             সফল ডেলিভারি
           </span>
-          <p className="text-2xl font-black text-emerald-600 font-mono">
+          <p className="text-2xl font-black text-emerald-600 font-mono tabular-nums">
             {completedDeliveries.length} টি
           </p>
           <span className="text-[10px] text-neutral-400">সম্পন্ন টাস্ক</span>
@@ -667,7 +668,7 @@ export const DeliveryRiderDashboard: React.FC = () => {
             <Navigation className="w-5 h-5" />
             <h3>{t('vehicleInfo')} & {t('assignedUnionArea')}</h3>
           </div>
-          <span className="flex items-center gap-1 text-emerald-600 font-bold text-xs bg-emerald-50 dark:bg-emerald-950 px-2.5 py-1 rounded-full">
+          <span className="flex items-center gap-1 text-emerald-600 font-bold text-xs bg-emerald-50 dark:bg-emerald-950 px-2.5 py-1 rounded-md">
             <ShieldCheck className="w-4 h-4" /> ড্রাইভিং লাইসেন্স ও NID যাচাইকৃত
           </span>
         </div>

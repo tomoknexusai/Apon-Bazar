@@ -3,15 +3,67 @@
  * Project: ঘরের বাজার বিডি (Ghorer Bazar BD)
  */
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useNotifications } from '../../context/NotificationContext';
+import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { resolveStrictUserZone, isSameZone } from '../../services/DeliveryZoneService';
+import { normalizeUserRole } from '../../lib/rbac';
+import { UserRole } from '../../types';
 import { Bell, CheckCheck, Trash2, X } from 'lucide-react';
 
 export const NotificationBell: React.FC = () => {
-  const { notifications, unreadCount, markAsRead, markAllAsRead, deleteNotification } = useNotifications();
+  const { notifications, markAsRead, markAllAsRead, deleteNotification } = useNotifications();
+  const { currentUser } = useAuth();
   const { t } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
+
+  const visibleNotifications = useMemo(() => {
+    if (!currentUser) return notifications.slice(0, 15);
+    const rawUserRoles = [
+      ...(currentUser.roles || []),
+      ...(currentUser.primaryRole ? [currentUser.primaryRole] : []),
+      ...(currentUser.role ? [currentUser.role] : [])
+    ];
+    const userRoles = new Set<UserRole>(rawUserRoles.map((r) => normalizeUserRole(r)));
+    const isSuperAdmin = userRoles.has('super_admin');
+    const userZone = resolveStrictUserZone(currentUser);
+
+    return notifications.filter((item) => {
+      if (item.userId === currentUser.id) return true;
+      const normalizedTarget = item.targetRole ? normalizeUserRole(item.targetRole) : null;
+      if (
+        isSuperAdmin &&
+        (!normalizedTarget || normalizedTarget === 'super_admin' || normalizedTarget === 'upazila_admin')
+      ) {
+        return true;
+      }
+      if (normalizedTarget) {
+        const roleMatches = userRoles.has(normalizedTarget);
+        if (!roleMatches) return false;
+        if (item.targetZoneId && userZone?.zone_id) {
+          return isSameZone(item.targetZoneId, userZone.zone_id);
+        }
+        return true;
+      }
+      return false;
+    });
+  }, [notifications, currentUser]);
+
+  const scopedUnreadCount = useMemo(
+    () => visibleNotifications.filter((n) => !n.isRead).length,
+    [visibleNotifications]
+  );
+
+  const handleMarkVisibleRead = () => {
+    const unreadIds = visibleNotifications.filter((n) => !n.isRead).map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    if (unreadIds.length === notifications.filter((n) => !n.isRead).length) {
+      markAllAsRead();
+    } else {
+      unreadIds.forEach((id) => markAsRead(id));
+    }
+  };
 
   return (
     <div className="relative">
@@ -22,9 +74,9 @@ export const NotificationBell: React.FC = () => {
         aria-label="Notifications"
       >
         <Bell className="w-5 h-5" />
-        {unreadCount > 0 && (
-          <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[10px] font-bold w-5 h-5 rounded-full flex items-center justify-center animate-pulse">
-            {unreadCount}
+        {scopedUnreadCount > 0 && (
+          <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[10px] font-bold tabular-nums w-5 h-5 rounded-full flex items-center justify-center">
+            {scopedUnreadCount}
           </span>
         )}
       </button>
@@ -35,16 +87,16 @@ export const NotificationBell: React.FC = () => {
           <div className="p-3 bg-neutral-50 dark:bg-neutral-800/80 border-b border-neutral-200 dark:border-neutral-700 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Bell className="w-4 h-4 text-emerald-600" />
-              <h3 className="font-semibold text-sm text-neutral-900 dark:text-white">
-                {t('notifications')} ({unreadCount})
+              <h3 className="font-semibold text-sm text-neutral-900 dark:text-white tabular-nums">
+                {t('notifications')} ({scopedUnreadCount})
               </h3>
             </div>
             <div className="flex items-center gap-2 text-xs">
-              {unreadCount > 0 && (
+              {scopedUnreadCount > 0 && (
                 <button
                   type="button"
-                  onClick={markAllAsRead}
-                  className="text-emerald-600 hover:underline flex items-center gap-1 font-medium"
+                  onClick={handleMarkVisibleRead}
+                  className="text-emerald-600 hover:underline flex items-center gap-1 font-medium whitespace-nowrap shrink-0"
                 >
                   <CheckCheck className="w-3.5 h-3.5" />
                   {t('markAllAsRead')}
@@ -61,12 +113,12 @@ export const NotificationBell: React.FC = () => {
           </div>
 
           <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800">
-            {notifications.length === 0 ? (
+            {visibleNotifications.length === 0 ? (
               <div className="p-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
                 {t('noNotifications')}
               </div>
             ) : (
-              notifications.map((item, idx) => (
+              visibleNotifications.map((item, idx) => (
                 <div
                   key={item.id ? `${item.id}-${idx}` : `notif-item-${idx}`}
                   className={`p-3 text-xs transition-colors flex items-start justify-between gap-2 ${
@@ -76,14 +128,14 @@ export const NotificationBell: React.FC = () => {
                   }`}
                 >
                   <div className="space-y-1 flex-1">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-neutral-900 dark:text-white">{item.title}</span>
-                      <span className="text-[10px] text-neutral-400 uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800">
-                        {item.channel}
+                      <span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium shrink-0">
+                        {item.channel.toUpperCase()}
                       </span>
                     </div>
                     <p className="text-neutral-600 dark:text-neutral-300 leading-relaxed">{item.message}</p>
-                    <span className="text-[10px] text-neutral-400 block">
+                    <span className="text-[10px] text-neutral-400 block tabular-nums">
                       {item.createdAt ? new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A'}
                     </span>
                   </div>

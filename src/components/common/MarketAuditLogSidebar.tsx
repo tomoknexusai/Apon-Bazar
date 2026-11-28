@@ -6,6 +6,7 @@
 
 import React, { useState, useMemo } from 'react';
 import { MarketAuditLog } from '../../types';
+import { getRoleVisibleName, normalizeUserRole } from '../../lib/rbac';
 import { useLanguage } from '../../context/LanguageContext';
 import {
   X,
@@ -37,7 +38,7 @@ export const MarketAuditLogSidebar: React.FC<MarketAuditLogSidebarProps> = ({
   onClose,
   logs,
   onClearLogs,
-  userRole = 'admin'
+  userRole = 'super_admin'
 }) => {
   const { language } = useLanguage();
   const isBn = language === 'bn';
@@ -98,21 +99,21 @@ export const MarketAuditLogSidebar: React.FC<MarketAuditLogSidebarProps> = ({
     switch (action) {
       case 'ADD':
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
             <PlusCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
             <span>{isBn ? 'সংযোজন (Added)' : 'Added'}</span>
           </span>
         );
       case 'EDIT':
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
             <Edit3 className="w-3 h-3 text-amber-600 dark:text-amber-400" />
             <span>{isBn ? 'সম্পাদনা (Edited)' : 'Edited'}</span>
           </span>
         );
       case 'DELETE':
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
             <Trash2 className="w-3 h-3 text-rose-600 dark:text-rose-400" />
             <span>{isBn ? 'মুছে ফেলা (Deleted)' : 'Deleted'}</span>
           </span>
@@ -122,11 +123,12 @@ export const MarketAuditLogSidebar: React.FC<MarketAuditLogSidebarProps> = ({
     }
   };
 
-  const getRoleLabel = (role: string) => {
-    if (role === 'admin' || role === 'super_admin') return isBn ? 'অ্যাডমিন' : 'Admin';
-    if (role === 'operations_partner') return isBn ? 'অপারেশন পার্টনার' : 'Ops Partner';
-    return role;
-  };
+  const getRoleLabel = (role: string) => getRoleVisibleName(normalizeUserRole(role), isBn ? 'bn' : 'en');
+  const normActorRole = normalizeUserRole(userRole);
+  const canClearAuditLogs =
+    normActorRole === 'super_admin' ||
+    normActorRole === 'divisional_admin' ||
+    normActorRole === 'district_admin';
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-xs flex justify-end animate-in fade-in duration-200">
@@ -144,7 +146,7 @@ export const MarketAuditLogSidebar: React.FC<MarketAuditLogSidebarProps> = ({
             <div>
               <h3 className="text-sm font-black text-neutral-900 dark:text-white flex items-center gap-2">
                 <span>{isBn ? 'মার্কেট অডিট লগ' : 'Market Audit Logs'}</span>
-                <span className="bg-indigo-600 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">
+                <span className="bg-indigo-600 text-white text-[10px] px-2 py-0.5 rounded-md font-bold tabular-nums">
                   {logs.length}
                 </span>
               </h3>
@@ -288,7 +290,7 @@ export const MarketAuditLogSidebar: React.FC<MarketAuditLogSidebarProps> = ({
         </div>
 
         {/* Sidebar Footer */}
-        {onClearLogs && userRole === 'admin' && logs.length > 0 && (
+        {onClearLogs && canClearAuditLogs && logs.length > 0 && (
           <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 flex items-center justify-between">
             <span className="text-[11px] text-neutral-500 font-medium">
               {isBn ? 'সিস্টেম অ্যাডমিন অ্যাডভাইজরি' : 'Admin Audit Management'}

@@ -11,6 +11,7 @@ import { formatPV } from '../../lib/ecommerce-data';
 import { calculateProductPricing } from '../../lib/pricing';
 import { ProductImageMagnifier } from '../shop/ProductImageMagnifier';
 import { getProductStockLocation, getProductMultiZoneStocks } from '../../services/DealerInventoryService';
+import { normalizeUserRole } from '../../lib/rbac';
 import {
   X,
   ShoppingBag,
@@ -45,18 +46,18 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
 
   if (!isOpen || !product) return null;
 
+  const activeNormalizedRole = normalizeUserRole(currentUser?.primaryRole || currentUser?.roles?.[0]);
   const isStaffOrDealer = Boolean(
     currentUser && (
-      currentUser.role === 'admin' ||
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'dealer' ||
-      currentUser.role === 'merchant'
+      activeNormalizedRole === 'super_admin' ||
+      activeNormalizedRole === 'divisional_admin' ||
+      activeNormalizedRole === 'district_admin' ||
+      activeNormalizedRole === 'upazila_admin' ||
+      activeNormalizedRole === 'seller'
     )
   );
 
-  const images = product.images && product.images.length > 0
-    ? product.images
-    : ['https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800'];
+  const images = product.images && product.images.length > 0 ? product.images : [];
 
   const pricing = calculateProductPricing(product);
   const discountAmount = pricing.discountAmount;
@@ -72,12 +73,12 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
         {/* Modal Header */}
         <div className="p-4 sm:p-5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between bg-neutral-50 dark:bg-neutral-800/80 sticky top-0 z-10 rounded-t-3xl">
           <div className="flex items-center gap-2">
-            <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 rounded-full font-bold text-[11px] flex items-center gap-1">
+            <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 rounded-md font-bold text-[11px] flex items-center gap-1">
               <Sparkles className="w-3.5 h-3.5" />
               <span>{product.categoryName || 'পণ্য বিস্তারিত'}</span>
             </span>
             {product.subCategory && (
-              <span className="px-2.5 py-1 bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 rounded-full font-bold text-[11px]">
+              <span className="px-2.5 py-1 bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 rounded-md font-bold text-[11px]">
                 {product.subCategory}
               </span>
             )}
@@ -103,12 +104,12 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                 badge={
                   <div className="flex flex-col gap-1.5">
                     {isDiscounted && (
-                      <span className="bg-red-600 text-white font-black text-[10px] px-2.5 py-1 rounded-full shadow">
+                      <span className="bg-red-600 text-white font-black text-[10px] px-2.5 py-1 rounded-md shadow tabular-nums">
                         ৳{discountAmount} ছাড়
                       </span>
                     )}
                     {product.pvValue !== undefined && product.pvValue > 0 && (
-                      <span className="bg-amber-500 text-neutral-950 font-black text-[10px] px-2.5 py-1 rounded-full shadow flex items-center gap-1">
+                      <span className="bg-amber-500 text-neutral-950 font-black text-[10px] px-2.5 py-1 rounded-md shadow flex items-center gap-1 tabular-nums">
                         <Award className="w-3 h-3" />
                         <span>{formatPV(product.pvValue)} PV Points</span>
                       </span>
@@ -146,7 +147,7 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                     </span>
                   )}
                   {pricing.discountPercent > 0 && (
-                    <span className="text-xs bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 font-bold px-2 py-0.5 rounded-full">
+                    <span className="text-xs bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 font-bold px-2 py-0.5 rounded-md tabular-nums">
                       {pricing.discountPercent}% ছাড়
                     </span>
                   )}
@@ -239,7 +240,7 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                       <div className="pt-2 border-t border-blue-200/80 dark:border-blue-900/60 space-y-1.5">
                         <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300">
                           <span>এলাকাভিত্তিক মজুদ বণ্টন (Multi-Zone Stock)</span>
-                          <span className="text-[10px] text-emerald-700 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/80 px-2 py-0.5 rounded-full font-mono font-bold">
+                          <span className="text-[10px] text-emerald-700 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/80 px-2 py-0.5 rounded-md font-mono font-bold tabular-nums">
                             Total Stock = {multiZoneStocks.reduce((sum, s) => sum + s.stock, 0)} {product.unit || 'pcs'}
                           </span>
                         </div>

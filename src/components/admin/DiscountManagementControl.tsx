@@ -45,7 +45,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useECommerce } from '../../context/ECommerceContext';
 import { useNotifications } from '../../context/NotificationContext';
-import { isImmutableSuperAdmin } from '../../lib/rbac';
+import { isImmutableSuperAdmin, normalizeUserRole } from '../../lib/rbac';
 import { Product, ProductCategory, DiscountAuditLog } from '../../types';
 import {
   formatPrice,
@@ -78,8 +78,9 @@ export const DiscountManagementControl: React.FC = () => {
   const isAuthorized = useMemo(() => {
     if (!currentUser) return false;
     return (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
+      (Array.isArray(currentUser.roles) &&
+        currentUser.roles.some((r) => normalizeUserRole(r) === 'super_admin')) ||
       isImmutableSuperAdmin(currentUser)
     );
   }, [currentUser]);
@@ -414,7 +415,7 @@ export const DiscountManagementControl: React.FC = () => {
         >
           <Globe className="w-4 h-4" />
           <span>১. গ্লোবাল ডিসকাউন্ট (Global)</span>
-          <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 text-white font-mono">
+          <span className="ml-1 px-1.5 py-0.5 rounded-md text-[10px] bg-black/20 text-white font-mono tabular-nums">
             {discountSettings.globalDiscountPercent || 0}%
           </span>
         </button>
@@ -431,7 +432,7 @@ export const DiscountManagementControl: React.FC = () => {
         >
           <Layers className="w-4 h-4" />
           <span>২. ক্যাটাগরি ডিসকাউন্ট (Category)</span>
-          <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 text-white font-mono">
+          <span className="ml-1 px-1.5 py-0.5 rounded-md text-[10px] bg-black/20 text-white font-mono tabular-nums">
             {categories.length}
           </span>
         </button>
@@ -448,7 +449,7 @@ export const DiscountManagementControl: React.FC = () => {
         >
           <Tag className="w-4 h-4" />
           <span>৩. প্রোডাক্ট ডিসকাউন্ট ও ওভাররাইড (Product)</span>
-          <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 text-white font-mono">
+          <span className="ml-1 px-1.5 py-0.5 rounded-md text-[10px] bg-black/20 text-white font-mono tabular-nums">
             {stats.productOverriddenCount} ওভাররাইড
           </span>
         </button>
@@ -465,7 +466,7 @@ export const DiscountManagementControl: React.FC = () => {
         >
           <History className="w-4 h-4 text-emerald-500" />
           <span>অডিট লগ ও হিস্ট্রি (Audit Logs)</span>
-          <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-200 text-slate-800 font-mono">
+          <span className="ml-1 px-1.5 py-0.5 rounded-md text-[10px] bg-slate-200 text-slate-800 font-mono tabular-nums">
             {discountAuditLogs.length}
           </span>
         </button>
@@ -1020,7 +1021,7 @@ export const DiscountManagementControl: React.FC = () => {
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-2 text-xs">
                 <div className="flex items-center justify-between text-amber-900 font-bold">
                   <span>Skipped Products ({globalDiscountEligibility.skippedCount}):</span>
-                  <span className="text-[11px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full font-mono font-bold">
+                  <span className="text-[11px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-md font-mono tabular-nums font-bold">
                     {globalDiscountEligibility.skippedCount} টি বাদ
                   </span>
                 </div>

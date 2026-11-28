@@ -14,6 +14,7 @@ import { isClothingCategory } from '../../lib/deliveryWeightCalculator';
 import { getStoredGlobalVatSettings } from '../../lib/vatPricingEngine';
 import { calculateCompleteProductPricing } from '../../lib/pricing';
 import { getZoneForDealer } from '../../services/DeliveryZoneService';
+import { normalizeUserRole } from '../../lib/rbac';
 import { X, Plus, Trash2, CheckCircle2, Upload, Lock, Calculator, AlertCircle, ShieldCheck, AlertTriangle, MapPin } from 'lucide-react';
 
 interface VendorProductFormModalProps {
@@ -64,9 +65,7 @@ export const VendorProductFormModal: React.FC<VendorProductFormModalProps> = ({
   const [warehouseId, setWarehouseId] = useState(editProductData?.warehouseId || '');
   const [descriptionBn, setDescriptionBn] = useState(editProductData?.descriptionBn || '');
   const [images, setImages] = useState<string[]>(
-    editProductData?.images && editProductData.images.length > 0
-      ? editProductData.images
-      : ['https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800']
+    editProductData?.images && editProductData.images.length > 0 ? editProductData.images : []
   );
   const [pricingSuccessMsg, setPricingSuccessMsg] = useState<string | null>(null);
   const [pricingError, setPricingError] = useState<string | null>(null);
@@ -166,7 +165,7 @@ export const VendorProductFormModal: React.FC<VendorProductFormModalProps> = ({
       brandName: brandObj?.name || 'APON BAZAR',
       sku,
       barcode,
-      images: images.length > 0 ? images : ['https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800'],
+      images: images.length > 0 ? images : [],
       description: title,
       descriptionBn,
       mrp: pricing.mrpInclTax,
@@ -219,7 +218,9 @@ export const VendorProductFormModal: React.FC<VendorProductFormModalProps> = ({
       zone_name_bn: editProductData?.zone_name_bn || dealerZone.zone_name_bn,
       vendorId: currentUser?.id || editProductData?.vendorId || 'usr-vendor-04',
       vendorShopName: currentUser?.shopName || currentUser?.fullName || editProductData?.vendorShopName || 'ভেন্ডর আউটলেট',
-      isApproved: currentUser?.primaryRole === 'super_admin' || currentUser?.primaryRole === 'admin'
+      isApproved: ['super_admin', 'divisional_admin', 'district_admin', 'upazila_admin'].includes(
+        normalizeUserRole(currentUser?.primaryRole)
+      )
     };
 
     if (editProductData) {
@@ -264,7 +265,7 @@ export const VendorProductFormModal: React.FC<VendorProductFormModalProps> = ({
                       <span className="font-extrabold text-neutral-900 dark:text-white">
                         ডিলার নির্ধারিত ডেলিভারি জোন: {currentDealerZone.zone_name_bn}
                       </span>
-                      <span className="font-mono text-[10px] bg-emerald-100 dark:bg-emerald-900/80 text-emerald-800 dark:text-emerald-300 font-bold px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-700">
+                      <span className="font-mono tabular-nums text-[10px] bg-emerald-100 dark:bg-emerald-900/80 text-emerald-800 dark:text-emerald-300 font-bold px-2 py-0.5 rounded-md border border-emerald-300 dark:border-emerald-700">
                         Zone ID: {currentDealerZone.zone_id}
                       </span>
                     </div>
@@ -430,10 +431,10 @@ export const VendorProductFormModal: React.FC<VendorProductFormModalProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 font-bold px-2 py-0.5 rounded-full border border-blue-300 dark:border-blue-800">
+                <span className="text-[10px] bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 font-bold px-2 py-0.5 rounded-md border border-blue-300 dark:border-blue-800">
                   Dealer Input: 2 Fields
                 </span>
-                <span className="text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-bold px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
+                <span className="text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-bold px-2 py-0.5 rounded-md border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
                   <ShieldCheck className="w-3 h-3 text-emerald-600" /> Auto Calculated / Read-Only
                 </span>
               </div>

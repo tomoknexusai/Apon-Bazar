@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { normalizeUserRole } from '../../lib/rbac';
 import { Lock, Eye, EyeOff, ShieldAlert, CheckCircle2, LogOut, KeyRound } from 'lucide-react';
 
 export const ForcePasswordChangeModal: React.FC = () => {
@@ -18,13 +19,10 @@ export const ForcePasswordChangeModal: React.FC = () => {
     currentUser?.permanentMemberId ||
     currentUser?.id;
 
+  const normalizedRole = normalizeUserRole(currentUser?.primaryRole);
   const isStaffManagedAccount =
-    currentUser?.primaryRole === 'delivery_rider' ||
-    currentUser?.primaryRole === 'rider' ||
-    currentUser?.primaryRole === 'delivery_man' ||
-    currentUser?.primaryRole === 'dealer' ||
-    currentUser?.primaryRole === 'vendor_dealer_shop' ||
-    currentUser?.primaryRole === 'vendor';
+    normalizedRole === 'delivery_rider' ||
+    normalizedRole === 'seller';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -10,7 +10,7 @@ import { useProductMasterDatabase } from '../../context/ProductMasterDatabaseCon
 import { useECommerce } from '../../context/ECommerceContext';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
-import { isImmutableSuperAdmin } from '../../lib/rbac';
+import { isImmutableSuperAdmin, normalizeUserRole } from '../../lib/rbac';
 import { getStoredGlobalVatSettings } from '../../lib/vatPricingEngine';
 import { calculateCompleteProductPricing } from '../../lib/pricing';
 import { ProductHierarchyBreadcrumb } from './ProductHierarchyBreadcrumb';
@@ -56,8 +56,7 @@ export const AddProductForm: React.FC<AddProductFormProps> = ({ onSuccess, onCan
   // Super Admin Check (Only Super Admin can control or override discounts)
   const isSuperAdmin = Boolean(
     currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole || currentUser.role) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     )
   );
@@ -360,7 +359,7 @@ export const AddProductForm: React.FC<AddProductFormProps> = ({ onSuccess, onCan
       stock: numericStock,
       unit: unit || '১ পিস',
       descriptionBn: descriptionBn,
-      images: images.length > 0 ? images : ['https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&q=80&w=600'],
+      images: images.length > 0 ? images : [],
       vendorId: currentUser?.id || 'system',
       vendorShopName: currentUser?.fullName || 'Authorized Dealer',
       status: 'pending' // Vendor/Dealer products submitted for review
@@ -453,7 +452,7 @@ export const AddProductForm: React.FC<AddProductFormProps> = ({ onSuccess, onCan
             {/* Completion Percentage Badge */}
             <div className="flex items-center space-x-2">
               <span className="text-[11px] font-medium text-slate-500">অগ্রগতি:</span>
-              <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+              <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md tabular-nums ${
                 (selectedCategory ? (selectedSubCategory ? (selectedBrand ? (selectedWarehouse ? 100 : 75) : 50) : 25) : 0) === 100
                   ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                   : 'bg-amber-100 text-amber-800 border border-amber-200'
@@ -740,7 +739,7 @@ export const AddProductForm: React.FC<AddProductFormProps> = ({ onSuccess, onCan
               <span>৩. মূল্য নির্ধারণ এবং ডিসকাউন্ট কনফিগারেশন (Pricing & Discount Configuration)</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border flex items-center gap-1 ${
+              <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border flex items-center gap-1 tabular-nums ${
                 isOverrideDiscount && isSuperAdmin
                   ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                   : applicableDiscountInfo.scope === 'category'

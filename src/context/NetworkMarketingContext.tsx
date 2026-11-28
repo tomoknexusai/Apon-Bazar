@@ -7,6 +7,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useAuth } from './AuthContext';
 import { useNotifications } from './NotificationContext';
 import { Gender, ServiceAddress } from '../types';
+import { normalizeUserRole } from '../lib/rbac';
 import {
   ActivationPackage,
   AIActivationPlacementResult,
@@ -831,7 +832,7 @@ export const NetworkMarketingProvider: React.FC<{ children: React.ReactNode }> =
     const resolvedOwnerId =
       currentUser?.binaryCompanyId ||
       allTreeNodes.find((n) => n.nodeStatus !== 'blank' && n.userId === effectiveUserId)?.id ||
-      (effectiveUserId === 'usr-network-07' ? 'AB-1000000002' : '');
+      '';
 
     try {
       const resp = await fetch(`/api/network/tree/subtree/${encodeURIComponent(cleanId)}`, {
@@ -858,7 +859,8 @@ export const NetworkMarketingProvider: React.FC<{ children: React.ReactNode }> =
           message: 'অননুমোদিত প্রবেশাধিকার (Access Denied): অনুগ্রহ করে লগইন করুন।'
         };
       }
-      const isAdmin = effectiveRole === 'super_admin' || effectiveRole === 'admin';
+      const normEff = normalizeUserRole(effectiveRole);
+      const isAdmin = normEff === 'super_admin' || normEff === 'divisional_admin' || normEff === 'district_admin';
       const targetNode = findBinaryTreeNodeById(allTreeNodes, cleanId);
       if (!isAdmin) {
         if (!resolvedOwnerId) {
@@ -1128,8 +1130,9 @@ export const NetworkMarketingProvider: React.FC<{ children: React.ReactNode }> =
           m.userId === currentUser.id ||
           (currentUser.binaryCompanyId && m.id === currentUser.binaryCompanyId) ||
           (currentUser.customerId && m.id === currentUser.customerId) ||
-          (currentUser.id === 'usr-network-07' && m.id === 'AB-1000000002') ||
-          ((currentUser.primaryRole === 'super_admin' || currentUser.primaryRole === 'admin') &&
+          ((normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
+            normalizeUserRole(currentUser.primaryRole) === 'divisional_admin' ||
+            normalizeUserRole(currentUser.primaryRole) === 'district_admin') &&
             m.id === COMPANY_MASTER_ROOT_ID)
       )
     : undefined;
@@ -2749,12 +2752,12 @@ export const NetworkMarketingProvider: React.FC<{ children: React.ReactNode }> =
       addAuditLog(
         'SUPER_ADMIN_BINARY_PLACEMENT_REASSIGNED',
         'PermanentBinaryTree',
-        `Super Admin '${currentUser?.fullName || 'SuperAdmin'}' (${currentUser?.id || 'admin'}) reassigned binary placement for ${target.fullName} (ID: ${target.id}). Previous Parent: ${oldParentId || 'None'} (${oldPosition}), New Parent: ${newParent.fullName} (${newParent.id}) [Leg: ${newPosition}]. Reason: ${reason}`
+        `Super Admin '${currentUser?.fullName || 'SuperAdmin'}' (${currentUser?.id || 'super_admin'}) reassigned binary placement for ${target.fullName} (ID: ${target.id}). Previous Parent: ${oldParentId || 'None'} (${oldPosition}), New Parent: ${newParent.fullName} (${newParent.id}) [Leg: ${newPosition}]. Reason: ${reason}`
       );
     }
 
     addNotification({
-      userId: currentUser?.id || 'admin',
+      userId: currentUser?.id || 'super_admin',
       title: 'বাইনারি প্লেসমেন্ট সফলভাবে পুনর্নির্ধারণ করা হয়েছে!',
       message: `${target.fullName} (${target.id})-কে ${newParent.fullName}-এর ${newPosition === 'left' ? 'বাম' : 'ডান'} লেগে স্থানান্তর করা হয়েছে।`,
       channel: 'in_app'

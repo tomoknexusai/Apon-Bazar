@@ -15,9 +15,25 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth, ActiveUserFilterParams, normalizeBDMobileNumber } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { canAccessActiveUserList, isImmutableSuperAdmin } from '../../lib/rbac';
+import {
+  canAccessActiveUserList,
+  isImmutableSuperAdmin,
+  normalizeUserRole,
+  normalizeRoleList,
+  getRoleVisibleName
+} from '../../lib/rbac';
 import { AccessDenied403 } from '../common/AccessDenied403';
-import { UserProfile, UserRole, AccountStatus, KycStatus, ServiceAddress, FIXED_SUPER_ADMIN_ID, BusinessType, FinalRole, FINAL_ROLE_DEFINITIONS } from '../../types';
+import {
+  UserProfile,
+  UserRole,
+  APPROVED_ROLES,
+  AccountStatus,
+  KycStatus,
+  ServiceAddress,
+  FIXED_SUPER_ADMIN_ID,
+  BusinessType,
+  FINAL_ROLE_DEFINITIONS
+} from '../../types';
 import { UniqueIdService } from '../../services/UniqueIdService';
 import {
   getAllDeliveryZones,
@@ -25,6 +41,16 @@ import {
   getZoneByUpazila,
   resolveDealerZone
 } from '../../services/DeliveryZoneService';
+import {
+  formatAdminTerritoryDisplay,
+  getRequiredTerritoryScopeForRole,
+  isExecutiveNationalRole,
+  isTerritoryAdminRole,
+  resolveAdminTerritoryFromUser,
+  resolveHighestTerritoryRole,
+  validateAdminTerritorySelection
+} from '../../lib/adminTerritory';
+import { AdminTerritorySelector, AdminTerritoryValue } from './AdminTerritorySelector';
 import {
   ShieldAlert,
   Search,
@@ -85,6 +111,8 @@ export const SuperAdminIDProfileManager: React.FC = () => {
     resetUserPasswordBySuperAdmin,
     resetUserAccountBySuperAdmin,
     deleteUserByAdmin,
+    createUserBySuperAdmin,
+    cleanupConfirmedDemoUsers,
     enterUserDashboard,
     addAuditLog
   } = useAuth();
@@ -134,16 +162,22 @@ export const SuperAdminIDProfileManager: React.FC = () => {
   const [editVehicleType, setEditVehicleType] = useState<string>('');
   const [editVehicleRegNumber, setEditVehicleRegNumber] = useState<string>('');
   const [editDrivingLicenseNumber, setEditDrivingLicenseNumber] = useState<string>('');
-  const [editDivision, setEditDivision] = useState<string>('ঢাকা');
-  const [editDistrict, setEditDistrict] = useState<string>('ঢাকা');
-  const [editUpazila, setEditUpazila] = useState<string>('ধানমন্ডি');
+  const [editDivision, setEditDivision] = useState<string>('');
+  const [editDistrict, setEditDistrict] = useState<string>('');
+  const [editUpazila, setEditUpazila] = useState<string>('');
   const [editUnionName, setEditUnionName] = useState<string>('');
   const [editWard, setEditWard] = useState<string>('');
   const [editArea, setEditArea] = useState<string>('');
-  const [editPostalCode, setEditPostalCode] = useState<string>('1209');
+  const [editPostalCode, setEditPostalCode] = useState<string>('');
   const [editFullAddress, setEditFullAddress] = useState<string>('');
   const [editBusinessType, setEditBusinessType] = useState<BusinessType>('Dealer');
-  const [editZoneId, setEditZoneId] = useState<string>('upz_435');
+  const [editZoneId, setEditZoneId] = useState<string>('');
+  const [editTerritory, setEditTerritory] = useState<AdminTerritoryValue>({
+    divisionId: '',
+    districtId: '',
+    upazilaId: '',
+    zoneId: ''
+  });
 
   // Password Reset Form State
   const [newPassword, setNewPassword] = useState<string>('');
@@ -176,6 +210,35 @@ export const SuperAdminIDProfileManager: React.FC = () => {
     variant: 'primary'
   });
 
+  // Create User Modal State
+  const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
+  const [isCreatingUser, setIsCreatingUser] = useState<boolean>(false);
+  const [newFullName, setNewFullName] = useState<string>('');
+  const [newMobileNumber, setNewMobileNumber] = useState<string>('');
+  const [newEmail, setNewEmail] = useState<string>('');
+  const [newUserPassword, setNewUserPassword] = useState<string>('');
+  const [newPrimaryRole, setNewPrimaryRole] = useState<UserRole>('customer');
+  const [newShopName, setNewShopName] = useState<string>('');
+  const [newBusinessType, setNewBusinessType] = useState<BusinessType>('Dealer');
+  const [newZoneId, setNewZoneId] = useState<string>('');
+  const [newTerritory, setNewTerritory] = useState<AdminTerritoryValue>({
+    divisionId: '',
+    districtId: '',
+    upazilaId: '',
+    zoneId: ''
+  });
+  const [newFullAddress, setNewFullAddress] = useState<string>('');
+
+  // Demo ID Audit & Cleanup Modal State
+  const [showDemoCleanupModal, setShowDemoCleanupModal] = useState<boolean>(false);
+  const [isScanningDemos, setIsScanningDemos] = useState<boolean>(false);
+  const [isCleaningDemos, setIsCleaningDemos] = useState<boolean>(false);
+  const [demoPreviewResult, setDemoPreviewResult] = useState<{
+    removedUserIds: string[];
+    removedCount: number;
+    message: string;
+  } | null>(null);
+
   // Action / Feedback Toast Messages
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
@@ -191,18 +254,38 @@ export const SuperAdminIDProfileManager: React.FC = () => {
     }
   }, [isSuperAdmin, refreshAllUsersForSuperAdmin]);
 
-  // Role & Status Counts for Top Summary Cards
+  // Role & Status Counts for Top Summary Cards (Strictly 10 Approved Roles)
   const stats = useMemo(() => {
+    const byRole = APPROVED_ROLES.reduce((acc, role) => {
+      acc[role] = 0;
+      return acc;
+    }, {} as Record<UserRole, number>);
+
+    allUsers.forEach((u) => {
+      if (!u) return;
+      const prim = normalizeUserRole(u.primaryRole);
+      byRole[prim] = (byRole[prim] || 0) + 1;
+    });
+
     return {
       total: allUsers.length,
       active: allUsers.filter((u) => u?.accountStatus === 'active').length,
       suspended: allUsers.filter((u) => u?.accountStatus === 'suspended' || u?.accountStatus === 'pending').length,
       banned: allUsers.filter((u) => u?.accountStatus === 'banned').length,
-      admins: allUsers.filter((u) => u?.roles?.includes('admin') || u?.roles?.includes('super_admin') || u?.primaryRole === 'admin' || u?.primaryRole === 'super_admin').length,
-      dealers: allUsers.filter((u) => u?.roles?.includes('dealer') || u?.roles?.includes('vendor') || u?.primaryRole === 'dealer' || u?.primaryRole === 'vendor').length,
-      riders: allUsers.filter((u) => u?.roles?.includes('delivery_rider') || u?.primaryRole === 'delivery_rider').length,
-      networkMembers: allUsers.filter((u) => u?.roles?.includes('network_member') || u?.isNetworkActive).length,
-      customers: allUsers.filter((u) => u?.primaryRole === 'customer').length
+      admins:
+        (byRole.managing_director || 0) +
+        (byRole.super_admin || 0) +
+        (byRole.divisional_admin || 0) +
+        (byRole.district_admin || 0) +
+        (byRole.upazila_admin || 0) +
+        (byRole.hr_officer || 0) +
+        (byRole.account_officer || 0) +
+        (byRole.customer_care || 0),
+      dealers: byRole.seller || 0,
+      riders: byRole.delivery_rider || 0,
+      networkMembers: byRole.networker || 0,
+      customers: byRole.customer || 0,
+      byRole
     };
   }, [allUsers]);
 
@@ -301,8 +384,10 @@ export const SuperAdminIDProfileManager: React.FC = () => {
     setEditFullName(user.fullName || '');
     setEditMobileNumber(user.mobileNumber || '');
     setEditEmail(user.email || '');
-    setEditPrimaryRole(user.primaryRole || 'customer');
-    setEditRoles(user.roles && user.roles.length > 0 ? user.roles : [user.primaryRole || 'customer']);
+    const normalizedPrimary = normalizeUserRole(user.primaryRole);
+    const normalizedRoles = normalizeRoleList(user.roles, normalizedPrimary);
+    setEditPrimaryRole(normalizedPrimary);
+    setEditRoles(normalizedRoles);
     setEditBusinessType(user.businessType || 'Dealer');
     setEditAccountStatus(user.accountStatus || 'active');
     setEditVerificationStatus(user.verificationStatus || 'unverified');
@@ -318,19 +403,48 @@ export const SuperAdminIDProfileManager: React.FC = () => {
     setEditVehicleRegNumber(user.vehicleRegNumber || '');
     setEditDrivingLicenseNumber(user.drivingLicenseNumber || '');
 
-    // Address
+    // Address & Role-Based Territory (Never invent Dhaka defaults for regional admins)
     const addr = user.mandatoryAddress;
-    setEditDivision(addr?.division || 'ঢাকা');
-    setEditDistrict(addr?.district || 'ঢাকা');
-    setEditUpazila(addr?.upazila || 'ধানমন্ডি');
+    const resolvedTerr = resolveAdminTerritoryFromUser(user);
+    setEditTerritory({
+      divisionId: resolvedTerr.divisionId,
+      districtId: resolvedTerr.districtId,
+      upazilaId: resolvedTerr.upazilaId,
+      zoneId: resolvedTerr.zoneId
+    });
+    setEditDivision(addr?.division || resolvedTerr.division?.nameBn || '');
+    setEditDistrict(addr?.district || resolvedTerr.district?.nameBn || '');
+    setEditUpazila(addr?.upazila || resolvedTerr.upazila?.nameBn || '');
     setEditUnionName(addr?.unionName || '');
     setEditWard(addr?.ward || '');
     setEditArea(addr?.area || '');
-    setEditPostalCode(addr?.postalCode || '1209');
+    setEditPostalCode(addr?.postalCode || '');
     setEditFullAddress(addr?.fullServiceAddress || '');
-    setEditZoneId(resolveDealerZone(user).zone_id);
+    setEditZoneId(
+      normalizedPrimary === 'seller' || normalizedRoles.includes('seller')
+        ? resolveDealerZone(user).zone_id
+        : user.zoneId || resolvedTerr.zoneId || ''
+    );
 
     setShowEditModal(true);
+  };
+
+  const adjustTerritoryForRoleChange = (
+    prevTerr: AdminTerritoryValue,
+    nextPrimaryRole: UserRole,
+    nextRoles: UserRole[]
+  ): AdminTerritoryValue => {
+    const scope = getRequiredTerritoryScopeForRole(resolveHighestTerritoryRole(nextPrimaryRole, nextRoles));
+    if (scope === 'division') {
+      return { divisionId: prevTerr.divisionId, districtId: '', upazilaId: '', zoneId: '' };
+    }
+    if (scope === 'district') {
+      return { divisionId: prevTerr.divisionId, districtId: prevTerr.districtId, upazilaId: '', zoneId: '' };
+    }
+    if (scope === 'upazila_zone') {
+      return { ...prevTerr };
+    }
+    return { divisionId: '', districtId: '', upazilaId: '', zoneId: '' };
   };
 
   const handleRequestSaveProfile = () => {
@@ -343,6 +457,19 @@ export const SuperAdminIDProfileManager: React.FC = () => {
 
     if (!editMobileNumber.trim() || normalizeBDMobileNumber(editMobileNumber).length < 11) {
       showToast('error', 'সঠিক ১১-সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন!');
+      return;
+    }
+
+    const terrCheck = validateAdminTerritorySelection({
+      primaryRole: editPrimaryRole,
+      roles: editRoles,
+      divisionId: editTerritory.divisionId,
+      districtId: editTerritory.districtId,
+      upazilaId: editTerritory.upazilaId,
+      zoneId: editTerritory.zoneId
+    });
+    if (!terrCheck.valid) {
+      showToast('error', terrCheck.message || (isBn ? 'প্রশাসনিক এলাকা নির্বাচন আবশ্যক!' : 'Assigned territory selection is required!'));
       return;
     }
 
@@ -364,18 +491,31 @@ export const SuperAdminIDProfileManager: React.FC = () => {
 
   const executeSaveProfile = async () => {
     if (!selectedUser || isSavingProfile) return;
-    setIsSavingProfile(true);
 
+    const normalizedPrimary = normalizeUserRole(editPrimaryRole);
+    const normalizedRoles = normalizeRoleList(editRoles, normalizedPrimary);
+    const terrValidation = validateAdminTerritorySelection({
+      primaryRole: normalizedPrimary,
+      roles: normalizedRoles,
+      divisionId: editTerritory.divisionId,
+      districtId: editTerritory.districtId,
+      upazilaId: editTerritory.upazilaId,
+      zoneId: editTerritory.zoneId
+    });
+    if (!terrValidation.valid) {
+      showToast('error', terrValidation.message || 'প্রশাসনিক এলাকা নির্বাচন সঠিক নয়।');
+      return;
+    }
+
+    setIsSavingProfile(true);
     const isDealerOrVendor =
-      editPrimaryRole === 'vendor_dealer_shop' ||
-      editPrimaryRole === 'dealer' ||
-      editPrimaryRole === 'vendor' ||
+      normalizedPrimary === 'seller' ||
       selectedUser.aponUniqueId?.startsWith('AponVDS-') ||
-      selectedUser.roles?.includes('dealer') ||
-      selectedUser.roles?.includes('vendor');
-    const resolvedZone = isDealerOrVendor
-      ? getZoneById(editZoneId) || getZoneByUpazila(editUpazila, editDistrict, editDivision)
-      : undefined;
+      normalizedRoles.includes('seller');
+    const resolvedZone =
+      !terrValidation.requiresTerritory && isDealerOrVendor && editZoneId
+        ? getZoneById(editZoneId) || getZoneByUpazila(editUpazila, editDistrict, editDivision)
+        : undefined;
 
     try {
       const res = await updateUserByAdmin(
@@ -384,8 +524,8 @@ export const SuperAdminIDProfileManager: React.FC = () => {
           fullName: editFullName.trim(),
           mobileNumber: editMobileNumber.trim(),
           email: editEmail.trim(),
-          primaryRole: editPrimaryRole,
-          roles: editRoles.length > 0 ? editRoles : [editPrimaryRole],
+          primaryRole: normalizedPrimary,
+          roles: normalizedRoles,
           businessType: editBusinessType,
           accountStatus: editAccountStatus,
           verificationStatus: editVerificationStatus,
@@ -400,23 +540,52 @@ export const SuperAdminIDProfileManager: React.FC = () => {
           vehicleType: editVehicleType.trim() || undefined,
           vehicleRegNumber: editVehicleRegNumber.trim() || undefined,
           drivingLicenseNumber: editDrivingLicenseNumber.trim() || undefined,
-          ...(resolvedZone
+          ...(terrValidation.requiresTerritory
             ? {
-                zoneId: resolvedZone.zone_id,
-                zoneName: `${resolvedZone.zone_name_bn} (${resolvedZone.zone_name})`
+                divisionId: terrValidation.divisionId || '',
+                districtId: terrValidation.districtId || '',
+                upazilaId: terrValidation.upazilaId || '',
+                zoneId: terrValidation.zoneId || '',
+                zoneName: terrValidation.zoneName || ''
               }
-            : {})
+            : {
+                ...(selectedUser.territoryAssignment?.isActive
+                  ? { divisionId: '', districtId: '', upazilaId: '', territoryAssignment: null }
+                  : {}),
+                ...(resolvedZone
+                  ? {
+                      zoneId: resolvedZone.zone_id,
+                      zoneName: `${resolvedZone.zone_name_bn} (${resolvedZone.zone_name})`
+                    }
+                  : {})
+              })
         },
-        {
-          division: resolvedZone ? resolvedZone.division_name : editDivision,
-          district: resolvedZone ? resolvedZone.district_name : editDistrict,
-          upazila: resolvedZone ? resolvedZone.upazila_name : editUpazila,
-          unionName: editUnionName,
-          ward: editWard,
-          area: editArea,
-          postalCode: editPostalCode,
-          fullServiceAddress: editFullAddress
-        }
+        terrValidation.requiresTerritory
+          ? {
+              division: terrValidation.divisionName || '',
+              divisionId: terrValidation.divisionId || '',
+              district: terrValidation.districtName || '',
+              districtId: terrValidation.districtId || '',
+              upazila: terrValidation.upazilaName || '',
+              upazilaId: terrValidation.upazilaId || '',
+              zoneId: terrValidation.zoneId || '',
+              zoneName: terrValidation.zoneName || '',
+              unionName: editUnionName,
+              ward: editWard,
+              area: editArea,
+              postalCode: editPostalCode,
+              fullServiceAddress: editFullAddress
+            }
+          : {
+              division: resolvedZone ? resolvedZone.division_name : editDivision,
+              district: resolvedZone ? resolvedZone.district_name : editDistrict,
+              upazila: resolvedZone ? resolvedZone.upazila_name : editUpazila,
+              unionName: editUnionName,
+              ward: editWard,
+              area: editArea,
+              postalCode: editPostalCode,
+              fullServiceAddress: editFullAddress
+            }
       );
 
       if (res.success) {
@@ -482,7 +651,7 @@ export const SuperAdminIDProfileManager: React.FC = () => {
       actionType: 'reset_password',
       variant: 'warning',
       onConfirm: () => {
-        executePasswordReset();
+        void executePasswordReset();
       }
     });
   };
@@ -529,8 +698,8 @@ export const SuperAdminIDProfileManager: React.FC = () => {
       cancelButtonText: isBn ? 'বাতিল' : 'Cancel',
       actionType: 'toggle_status',
       variant: targetStatus === 'active' ? 'success' : 'danger',
-      onConfirm: () => {
-        const res = updateUserStatusByAdmin(
+      onConfirm: async () => {
+        const res = await updateUserStatusByAdmin(
           user.id,
           targetStatus,
           `Super Admin changed status to '${targetStatus}' via Complete ID Management Hub`
@@ -603,8 +772,8 @@ export const SuperAdminIDProfileManager: React.FC = () => {
       cancelButtonText: isBn ? 'বাতিল' : 'Cancel',
       actionType: 'delete_user',
       variant: 'danger',
-      onConfirm: () => {
-        const res = deleteUserByAdmin(user.id);
+      onConfirm: async () => {
+        const res = await deleteUserByAdmin(user.id);
         if (res.success) {
           showToast('success', res.message);
         } else {
@@ -612,6 +781,148 @@ export const SuperAdminIDProfileManager: React.FC = () => {
         }
       }
     });
+  };
+
+  // 7. ACTION: Create Real User (Super Admin)
+  const handleOpenCreateModal = () => {
+    setNewFullName('');
+    setNewMobileNumber('');
+    setNewEmail('');
+    setNewUserPassword('');
+    setNewPrimaryRole('customer');
+    setNewShopName('');
+    setNewBusinessType('Dealer');
+    setNewZoneId('');
+    setNewTerritory({ divisionId: '', districtId: '', upazilaId: '', zoneId: '' });
+    setNewFullAddress('');
+    setShowCreateModal(true);
+  };
+
+  const handleSubmitCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isCreatingUser) return;
+    if (!newFullName.trim()) {
+      showToast('error', isBn ? 'পূর্ণ নাম আবশ্যক!' : 'Full name is required.');
+      return;
+    }
+    if (!newMobileNumber.trim() || normalizeBDMobileNumber(newMobileNumber).length < 11) {
+      showToast('error', isBn ? 'সঠিক ১১-সংখ্যার মোবাইল নম্বর দিন!' : 'Valid 11-digit mobile number is required.');
+      return;
+    }
+    if (newUserPassword && newUserPassword.trim().length > 0 && newUserPassword.trim().length < 6) {
+      showToast('error', isBn ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!' : 'Password must be at least 6 characters.');
+      return;
+    }
+
+    const terrValidation = validateAdminTerritorySelection({
+      primaryRole: newPrimaryRole,
+      roles: [newPrimaryRole],
+      divisionId: newTerritory.divisionId,
+      districtId: newTerritory.districtId,
+      upazilaId: newTerritory.upazilaId,
+      zoneId: newTerritory.zoneId
+    });
+    if (!terrValidation.valid) {
+      showToast('error', terrValidation.message || (isBn ? 'প্রশাসনিক এলাকা নির্বাচন আবশ্যক!' : 'Assigned territory is required.'));
+      return;
+    }
+
+    setIsCreatingUser(true);
+    try {
+      const z = !terrValidation.requiresTerritory && newZoneId ? getZoneById(newZoneId) : undefined;
+      const res = await createUserBySuperAdmin({
+        fullName: newFullName.trim(),
+        mobileNumber: newMobileNumber.trim(),
+        email: newEmail.trim() || undefined,
+        password: newUserPassword.trim() || undefined,
+        primaryRole: newPrimaryRole,
+        roles: [newPrimaryRole],
+        shopName: newPrimaryRole === 'seller' ? newShopName.trim() || undefined : undefined,
+        businessType: newPrimaryRole === 'seller' ? newBusinessType : undefined,
+        ...(terrValidation.requiresTerritory
+          ? {
+              divisionId: terrValidation.divisionId,
+              districtId: terrValidation.districtId,
+              upazilaId: terrValidation.upazilaId,
+              zoneId: terrValidation.zoneId,
+              zoneName: terrValidation.zoneName
+            }
+          : z
+          ? {
+              zoneId: z.zone_id,
+              zoneName: `${z.zone_name_bn} (${z.zone_name})`
+            }
+          : {}),
+        mandatoryAddress: terrValidation.requiresTerritory
+          ? {
+              division: terrValidation.divisionName || '',
+              divisionId: terrValidation.divisionId || '',
+              district: terrValidation.districtName || '',
+              districtId: terrValidation.districtId || '',
+              upazila: terrValidation.upazilaName || '',
+              upazilaId: terrValidation.upazilaId || '',
+              zoneId: terrValidation.zoneId || '',
+              zoneName: terrValidation.zoneName || '',
+              unionName: '',
+              ward: '',
+              area: '',
+              postalCode: '',
+              fullServiceAddress: newFullAddress.trim()
+            }
+          : {
+              division: z?.division_name || '',
+              district: z?.district_name || '',
+              upazila: z?.upazila_name || '',
+              unionName: '',
+              ward: '',
+              area: '',
+              postalCode: '',
+              fullServiceAddress: newFullAddress.trim()
+            }
+      });
+      if (res.success) {
+        showToast('success', res.message);
+        setShowCreateModal(false);
+        await refreshAllUsersForSuperAdmin();
+      } else {
+        showToast('error', res.message);
+      }
+    } finally {
+      setIsCreatingUser(false);
+    }
+  };
+
+  // 8. ACTION: Audit & Cleanup Confirmed Demo IDs Safely
+  const handleOpenDemoCleanupModal = async () => {
+    setShowDemoCleanupModal(true);
+    setIsScanningDemos(true);
+    setDemoPreviewResult(null);
+    try {
+      const res = await cleanupConfirmedDemoUsers(true);
+      setDemoPreviewResult({
+        removedUserIds: res.removedUserIds || [],
+        removedCount: res.removedCount || 0,
+        message: res.message
+      });
+    } finally {
+      setIsScanningDemos(false);
+    }
+  };
+
+  const handleConfirmDemoCleanup = async () => {
+    if (isCleaningDemos) return;
+    setIsCleaningDemos(true);
+    try {
+      const res = await cleanupConfirmedDemoUsers(false);
+      if (res.success) {
+        showToast('success', res.message);
+        setShowDemoCleanupModal(false);
+      } else {
+        showToast('error', res.message);
+      }
+    } finally {
+      setIsCleaningDemos(false);
+    }
   };
 
   // Super Admin: Enter User Dashboard / Login as User
@@ -628,15 +939,24 @@ export const SuperAdminIDProfileManager: React.FC = () => {
 
   // Toggle role in multi-role selection
   const handleToggleRoleSelection = (role: UserRole) => {
+    const isRootTarget =
+      selectedUser && (isImmutableSuperAdmin(selectedUser.id) || selectedUser.id === FIXED_SUPER_ADMIN_ID);
+    if (isRootTarget && role === 'super_admin') {
+      return;
+    }
     if (editRoles.includes(role)) {
       if (editRoles.length === 1) return; // Must have at least one role
-      setEditRoles(editRoles.filter((r) => r !== role));
+      const remaining = editRoles.filter((r) => r !== role);
+      const nextPrimary = editPrimaryRole === role ? (remaining[0] || 'customer') : editPrimaryRole;
+      setEditRoles(remaining);
       if (editPrimaryRole === role) {
-        const remaining = editRoles.filter((r) => r !== role);
-        setEditPrimaryRole(remaining[0] || 'customer');
+        setEditPrimaryRole(nextPrimary);
       }
+      setEditTerritory((prev) => adjustTerritoryForRoleChange(prev, nextPrimary, remaining));
     } else {
-      setEditRoles([...editRoles, role]);
+      const nextRoles = [...editRoles, role];
+      setEditRoles(nextRoles);
+      setEditTerritory((prev) => adjustTerritoryForRoleChange(prev, editPrimaryRole, nextRoles));
     }
   };
 
@@ -691,25 +1011,43 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                     ? 'আইডি ও প্রোফাইল ব্যবস্থাপনা (All ID & Profile Management)'
                     : 'Super Admin ID & Profile Management Hub'}
                 </h2>
-                <span className="px-3 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-mono font-black uppercase tracking-wider flex items-center gap-1">
+                <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-mono font-black uppercase tracking-wider flex items-center gap-1 whitespace-nowrap shrink-0">
                   <Lock className="w-3 h-3" />
                   Super Admin Root RBAC Enforced
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-indigo-200/90 max-w-3xl">
                 {isBn
-                  ? 'নিবন্ধিত প্রতিটি আইডির সম্পূর্ণ তথ্য দেখা, প্রোফাইল ও ভূমিকা এডিট, নিরাপদ পাসওয়ার্ড রিসেট, অ্যাকাউন্ট সক্রিয়/নিষ্ক্রিয় ও পরিচালনা করার সর্বাধিনায়ক প্যানেল।'
-                  : 'Complete administrative control over every registered account. View profiles, edit credentials & roles, securely reset passwords, and toggle account states.'}
+                  ? 'নিবন্ধিত প্রতিটি আইডির সম্পূর্ণ তথ্য দেখা, প্রোফাইল ও ১০টি অনুমোদিত ভূমিকা এডিট, নিরাপদ পাসওয়ার্ড রিসেট, নতুন ইউজার তৈরি ও ডেমো অ্যাকাউন্ট ক্লিনআপ প্যানেল।'
+                  : 'Complete administrative control over every registered account across strictly 10 approved roles.'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="px-4 py-2.5 bg-slate-900/90 rounded-2xl border border-indigo-500/30 text-right">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              className="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs rounded-xl shadow-lg flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>{isBn ? 'নতুন ইউজার তৈরি' : 'Create User'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleOpenDemoCleanupModal()}
+              className="px-3.5 py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 font-bold text-xs rounded-xl flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ShieldAlert className="w-4 h-4 text-amber-300" />
+              <span>{isBn ? 'ডেমো আইডি ক্লিনআপ' : 'Clean Demo IDs'}</span>
+            </button>
+
+            <div className="px-4 py-2 bg-slate-900/90 rounded-2xl border border-indigo-500/30 text-right">
               <span className="text-neutral-400 block text-[10px] font-bold uppercase tracking-wider">
                 {isBn ? 'মোট নিবন্ধিত অ্যাকাউন্ট' : 'Total Registered IDs'}
               </span>
-              <span className="text-xl font-black font-mono text-white flex items-center justify-end gap-1.5">
+              <span className="text-xl font-black font-mono tabular-nums text-white flex items-center justify-end gap-1.5">
                 <Users className="w-5 h-5 text-indigo-400" />
                 <span>{allUsers.length} জন</span>
               </span>
@@ -740,7 +1078,7 @@ export const SuperAdminIDProfileManager: React.FC = () => {
             <Users className="w-4 h-4 text-indigo-400" />
           </div>
           <div className="mt-2">
-            <span className="text-xl font-black font-mono">{stats.total}</span>
+            <span className="text-xl font-black font-mono tabular-nums">{stats.total}</span>
             <span className={`text-[9px] block font-bold mt-0.5 ${roleFilter === 'all' && statusFilter === 'all' ? 'text-indigo-200' : 'text-neutral-400'}`}>
               সকল আইডি দেখুন
             </span>
@@ -767,7 +1105,7 @@ export const SuperAdminIDProfileManager: React.FC = () => {
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           </div>
           <div className="mt-2">
-            <span className="text-xl font-black font-mono">{stats.active}</span>
+            <span className="text-xl font-black font-mono tabular-nums">{stats.active}</span>
             <span className={`text-[9px] block font-bold mt-0.5 ${statusFilter === 'active' ? 'text-emerald-200' : 'text-neutral-400'}`}>
               সক্রিয় আইডি ফিল্টার
             </span>
@@ -794,63 +1132,63 @@ export const SuperAdminIDProfileManager: React.FC = () => {
             <Clock className="w-4 h-4 text-amber-500" />
           </div>
           <div className="mt-2">
-            <span className="text-xl font-black font-mono">{stats.suspended}</span>
+            <span className="text-xl font-black font-mono tabular-nums">{stats.suspended}</span>
             <span className={`text-[9px] block font-bold mt-0.5 ${statusFilter === 'suspended' ? 'text-amber-200' : 'text-neutral-400'}`}>
               স্থগিত অ্যাকাউন্ট
             </span>
           </div>
         </button>
 
-        {/* Admins Count */}
+        {/* Admins & Officers */}
         <button
           type="button"
           onClick={() => {
-            setRoleFilter('admin');
+            setRoleFilter('upazila_admin');
             setStatusFilter('all');
           }}
           className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer shadow-sm flex flex-col justify-between ${
-            roleFilter === 'admin'
+            roleFilter === 'upazila_admin' || roleFilter === 'district_admin' || roleFilter === 'divisional_admin'
               ? 'bg-purple-600 text-white border-purple-500 ring-2 ring-purple-400'
               : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 hover:border-purple-400'
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className={`text-[10px] font-extrabold uppercase ${roleFilter === 'admin' ? 'text-purple-200' : 'text-neutral-500'}`}>
+            <span className={`text-[10px] font-extrabold uppercase ${roleFilter === 'upazila_admin' ? 'text-purple-200' : 'text-neutral-500'}`}>
               এডমিন ও অফিসার
             </span>
             <Shield className="w-4 h-4 text-purple-500" />
           </div>
           <div className="mt-2">
-            <span className="text-xl font-black font-mono">{stats.admins}</span>
-            <span className={`text-[9px] block font-bold mt-0.5 ${roleFilter === 'admin' ? 'text-purple-200' : 'text-neutral-400'}`}>
-              এডমিন তালিকা ফিল্টার
+            <span className="text-xl font-black font-mono tabular-nums">{stats.admins}</span>
+            <span className={`text-[9px] block font-bold mt-0.5 ${roleFilter === 'upazila_admin' ? 'text-purple-200' : 'text-neutral-400'}`}>
+              উপজেলা/অফিসার ফিল্টার
             </span>
           </div>
         </button>
 
-        {/* Dealers & Vendors */}
+        {/* Sellers */}
         <button
           type="button"
           onClick={() => {
-            setRoleFilter('dealer');
+            setRoleFilter('seller');
             setStatusFilter('all');
           }}
           className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer shadow-sm flex flex-col justify-between ${
-            roleFilter === 'dealer'
+            roleFilter === 'seller'
               ? 'bg-blue-600 text-white border-blue-500 ring-2 ring-blue-400'
               : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 hover:border-blue-400'
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className={`text-[10px] font-extrabold uppercase ${roleFilter === 'dealer' ? 'text-blue-200' : 'text-neutral-500'}`}>
-              ডিলার ও ভেন্ডর
+            <span className={`text-[10px] font-extrabold uppercase ${roleFilter === 'seller' ? 'text-blue-200' : 'text-neutral-500'}`}>
+              সেলার (Seller)
             </span>
             <Store className="w-4 h-4 text-blue-500" />
           </div>
           <div className="mt-2">
-            <span className="text-xl font-black font-mono">{stats.dealers}</span>
-            <span className={`text-[9px] block font-bold mt-0.5 ${roleFilter === 'dealer' ? 'text-blue-200' : 'text-neutral-400'}`}>
-              ডিলার তালিকা ফিল্টার
+            <span className="text-xl font-black font-mono tabular-nums">{stats.dealers}</span>
+            <span className={`text-[9px] block font-bold mt-0.5 ${roleFilter === 'seller' ? 'text-blue-200' : 'text-neutral-400'}`}>
+              সেলার তালিকা ফিল্টার
             </span>
           </div>
         </button>
@@ -870,17 +1208,47 @@ export const SuperAdminIDProfileManager: React.FC = () => {
         >
           <div className="flex items-center justify-between">
             <span className={`text-[10px] font-extrabold uppercase ${roleFilter === 'delivery_rider' ? 'text-teal-200' : 'text-neutral-500'}`}>
-              ডেলিভারি ম্যান
+              ডেলিভারি রাইডার
             </span>
             <Truck className="w-4 h-4 text-teal-500" />
           </div>
           <div className="mt-2">
-            <span className="text-xl font-black font-mono">{stats.riders}</span>
+            <span className="text-xl font-black font-mono tabular-nums">{stats.riders}</span>
             <span className={`text-[9px] block font-bold mt-0.5 ${roleFilter === 'delivery_rider' ? 'text-teal-200' : 'text-neutral-400'}`}>
               রাইডার তালিকা ফিল্টার
             </span>
           </div>
         </button>
+      </div>
+
+      {/* Live 10-Role Breakdown Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
+        {APPROVED_ROLES.map((roleCode) => {
+          const def = FINAL_ROLE_DEFINITIONS[roleCode];
+          const isSelected = roleFilter === roleCode;
+          return (
+            <button
+              key={roleCode}
+              type="button"
+              onClick={() => {
+                setRoleFilter(isSelected ? 'all' : roleCode);
+                setStatusFilter('all');
+              }}
+              className={`px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                isSelected
+                  ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                  : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 hover:border-indigo-400 text-neutral-800 dark:text-neutral-200'
+              }`}
+            >
+              <span className={`text-[10px] font-bold block truncate ${isSelected ? 'text-indigo-100' : 'text-neutral-500 dark:text-neutral-400'}`}>
+                {isBn ? def.nameBn : def.nameEn}
+              </span>
+              <span className="text-sm font-black font-mono tabular-nums">
+                {stats.byRole[roleCode] || 0}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* SEARCH, FILTER & DATE RANGE CONTROL BAR */}
@@ -1017,20 +1385,15 @@ export const SuperAdminIDProfileManager: React.FC = () => {
               onChange={(e) => setRoleFilter(e.target.value)}
               className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white font-bold"
             >
-              <option value="all">সকল ভূমিকা (All Roles)</option>
-              <option value="customer_networker">১. কাস্টমার ও নেটওয়ার্কার (Customer & Networker - AponCN)</option>
-              <option value="operations_officer">২. অপারেশন অফিসার (Operation Officer - AponOO)</option>
-              <option value="vendor_dealer_shop">৩. ভেন্ডর / ডিলার / শপ (Vendor / Dealer / Shop - AponVDS)</option>
-              <option value="rider">৪. রাইডার (Rider - AponR)</option>
-              <option value="admin">৫. এডমিন (Admin - AponA)</option>
-              <option value="super_admin">৬. সুপার এডমিন (Super Admin - AponSA)</option>
-              <option value="account_officer">৭. একাউন্ট অফিসার (Account Officer - AponAO)</option>
-              <option value="hr">৮. এইচআর (HR - AponHR)</option>
-              <option value="dealer">ডিলার (Legacy Dealer)</option>
-              <option value="vendor">ভেন্ডর (Legacy Vendor)</option>
-              <option value="delivery_rider">ডেলিভারি ম্যান (Legacy Rider)</option>
-              <option value="network_member">নেটওয়ার্ক মেম্বার (Legacy Network)</option>
-              <option value="customer">কাস্টমার (Legacy Customer)</option>
+              <option value="all">সকল ভূমিকা (All 12 Approved Roles)</option>
+              {APPROVED_ROLES.map((roleCode) => {
+                const def = FINAL_ROLE_DEFINITIONS[roleCode];
+                return (
+                  <option key={roleCode} value={roleCode}>
+                    {def.nameBn} ({def.nameEn} - {def.prefix.replace('-', '')})
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -1098,11 +1461,11 @@ export const SuperAdminIDProfileManager: React.FC = () => {
         {/* Table Top Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-100 dark:border-neutral-800 pb-4">
           <div className="flex items-center gap-2.5">
-            <span className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse" />
+            <Users className="w-4 h-4 text-emerald-500 shrink-0" />
             <h3 className="font-black text-neutral-900 dark:text-white text-base">
               {isBn ? 'নিবন্ধিত সকল আইডি তালিকা (All Registered Accounts)' : 'All Registered ID Directory'}
             </h3>
-            <span className="px-3 py-0.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded-full text-xs font-mono font-black">
+            <span className="px-2.5 py-0.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded-md text-xs font-mono font-black tabular-nums whitespace-nowrap shrink-0">
               {queryResult.totalCount} জন অ্যাকাউন্ট পাওয়া গেছে
             </span>
           </div>
@@ -1184,25 +1547,28 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                       {/* 1. ID No / Customer ID */}
                       <td className="p-3.5">
                         <div className="flex items-center gap-2.5">
-                          <img
-                            src={
-                              user.profilePhotoUrl ||
-                              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=120'
-                            }
-                            alt={user.fullName}
-                            className="w-9 h-9 rounded-full object-cover ring-2 ring-indigo-500/30 shrink-0"
-                          />
+                          {user.profilePhotoUrl ? (
+                            <img
+                              src={user.profilePhotoUrl}
+                              alt={user.fullName}
+                              className="w-9 h-9 rounded-full object-cover ring-2 ring-indigo-500/30 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-black text-xs flex items-center justify-center ring-2 ring-indigo-500/20 shrink-0">
+                              {(user.fullName || 'AB').slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
                           <div>
-                            <span className="font-mono font-black text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/80 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800/60 block text-[11px]">
+                            <span className="font-mono font-black tabular-nums text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/80 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800/60 block text-[11px]">
                               {user.aponUniqueId || user.permanentMemberId || user.id}
                             </span>
                             {user.businessType && (
-                              <span className="bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 font-bold text-[9px] px-1.5 py-0.2 rounded border border-amber-300 mt-1 inline-block">
+                              <span className="bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 font-bold text-[9px] px-1.5 py-0.5 rounded-md border border-amber-300 mt-1 inline-block">
                                 Type: {user.businessType}
                               </span>
                             )}
                             {isRootSuperAdmin && (
-                              <span className="bg-amber-500 text-slate-950 font-black text-[9px] px-1.5 py-0.2 rounded-full mt-1 inline-block">
+                              <span className="bg-amber-500 text-slate-950 font-black text-[9px] px-1.5 py-0.5 rounded-md mt-1 inline-block">
                                 ROOT SUPER ADMIN
                               </span>
                             )}
@@ -1232,22 +1598,35 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                         </div>
                       </td>
 
-                      {/* 4. Role */}
+                      {/* 4. Role & Territory */}
                       <td className="p-3.5">
                         <div className="space-y-0.5">
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider inline-block bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300">
-                            {UniqueIdService.getRoleTitle(user.primaryRole).en}
+                          <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider inline-block bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
+                            {getRoleVisibleName(user.primaryRole, 'en')}
                           </span>
                           <span className="text-[10px] text-neutral-500 dark:text-neutral-400 block font-medium">
-                            {UniqueIdService.getRoleTitle(user.primaryRole).bn}
+                            {getRoleVisibleName(user.primaryRole, 'bn')}
                           </span>
+                          {(isTerritoryAdminRole(resolveHighestTerritoryRole(user.primaryRole, user.roles)) ||
+                            isExecutiveNationalRole(resolveHighestTerritoryRole(user.primaryRole, user.roles))) && (
+                            <span
+                              className={`text-[10px] block font-semibold ${
+                                isTerritoryAdminRole(resolveHighestTerritoryRole(user.primaryRole, user.roles)) &&
+                                !resolveAdminTerritoryFromUser(user).isAssigned
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {formatAdminTerritoryDisplay(user, isBn ? 'bn' : 'en')}
+                            </span>
+                          )}
                         </div>
                       </td>
 
                       {/* 5. Account Status */}
                       <td className="p-3.5">
                         <span
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-black inline-flex items-center gap-1.5 shadow-2xs ${
+                          className={`px-2.5 py-1 rounded-md text-[10px] font-black inline-flex items-center gap-1.5 shadow-2xs ${
                             user.accountStatus === 'active'
                               ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300'
                               : user.accountStatus === 'pending'
@@ -1315,41 +1694,52 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                             <span>Reset Pass</span>
                           </button>
 
-                          {/* 4. Activate / Deactivate Toggle Button */}
+                          {/* 4. Activate / Deactivate & Delete */}
                           {!isRootSuperAdmin ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleRequestStatusToggle(
-                                  user,
-                                  user.accountStatus === 'active' ? 'suspended' : 'active'
-                                )
-                              }
-                              className={`px-2.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1 transition-all shadow-2xs border cursor-pointer ${
-                                user.accountStatus === 'active'
-                                  ? 'bg-rose-50 hover:bg-rose-100 dark:bg-rose-950 dark:hover:bg-rose-900 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                                  : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950 dark:hover:bg-emerald-900 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                              }`}
-                              title={
-                                user.accountStatus === 'active'
-                                  ? 'ডিঅ্যাক্টিভেট / সাসপেন্ড করুন'
-                                  : 'সক্রিয় করুন'
-                              }
-                            >
-                              {user.accountStatus === 'active' ? (
-                                <>
-                                  <Ban className="w-3.5 h-3.5" />
-                                  <span>Deactivate</span>
-                                </>
-                              ) : (
-                                <>
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Activate</span>
-                                </>
-                              )}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleRequestStatusToggle(
+                                    user,
+                                    user.accountStatus === 'active' ? 'suspended' : 'active'
+                                  )
+                                }
+                                className={`px-2.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1 transition-all shadow-2xs border cursor-pointer ${
+                                  user.accountStatus === 'active'
+                                    ? 'bg-rose-50 hover:bg-rose-100 dark:bg-rose-950 dark:hover:bg-rose-900 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                    : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950 dark:hover:bg-emerald-900 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                }`}
+                                title={
+                                  user.accountStatus === 'active'
+                                    ? 'ডিঅ্যাক্টিভেট / সাসপেন্ড করুন'
+                                    : 'সক্রিয় করুন'
+                                }
+                              >
+                                {user.accountStatus === 'active' ? (
+                                  <>
+                                    <Ban className="w-3.5 h-3.5" />
+                                    <span>Deactivate</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Activate</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRequestDeleteUser(user)}
+                                className="p-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950 dark:hover:bg-rose-900 text-rose-700 dark:text-rose-300 rounded-xl border border-rose-200 dark:border-rose-800 transition-all cursor-pointer"
+                                title="ডিলিট ইউজার (Delete User)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
                           ) : (
-                            <span className="px-2 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-400 rounded-lg text-[10px] font-mono">
+                            <span className="px-2 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-400 rounded-md text-[10px] font-mono">
                               Protected
                             </span>
                           )}
@@ -1437,14 +1827,17 @@ export const SuperAdminIDProfileManager: React.FC = () => {
             <div className="p-5 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl text-white space-y-4 border border-indigo-500/30">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-4">
-                  <img
-                    src={
-                      selectedUser.profilePhotoUrl ||
-                      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200'
-                    }
-                    alt={selectedUser.fullName}
-                    className="w-16 h-16 rounded-2xl object-cover ring-2 ring-indigo-400 shrink-0"
-                  />
+                  {selectedUser.profilePhotoUrl ? (
+                    <img
+                      src={selectedUser.profilePhotoUrl}
+                      alt={selectedUser.fullName}
+                      className="w-16 h-16 rounded-2xl object-cover ring-2 ring-indigo-400 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-2xl bg-indigo-500/30 text-white font-black text-xl flex items-center justify-center ring-2 ring-indigo-400 shrink-0">
+                      {(selectedUser.fullName || 'AB').slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <h4 className="font-black text-lg">{selectedUser.fullName}</h4>
@@ -1581,9 +1974,7 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                       <span className="font-bold text-neutral-900 dark:text-white">{selectedUser.shopName}</span>
                     </div>
                   )}
-                  {(selectedUser.primaryRole === 'dealer' ||
-                    selectedUser.primaryRole === 'vendor' ||
-                    selectedUser.primaryRole === 'vendor_dealer_shop' ||
+                  {(normalizeUserRole(selectedUser.primaryRole) === 'seller' ||
                     selectedUser.aponUniqueId?.startsWith('AponVDS-') ||
                     selectedUser.zoneId ||
                     selectedUser.zoneName) && (
@@ -1612,16 +2003,37 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                 </div>
               </div>
 
-              {/* Section 5: Mandatory Service Address (Full Width) */}
+              {/* Section 5: Administrative Territory & Service Address (Full Width) */}
               <div className="p-4 bg-neutral-50 dark:bg-neutral-800/60 rounded-2xl border border-neutral-200 dark:border-neutral-700/80 space-y-2.5 md:col-span-2">
                 <h5 className="font-black text-rose-600 dark:text-rose-400 uppercase text-[11px] flex items-center gap-1.5">
                   <MapPin className="w-3.5 h-3.5" />
-                  <span>সেবা ও ডেলিভারি ঠিকানা (Mandatory Address)</span>
+                  <span>প্রশাসনিক এলাকা ও সেবা ঠিকানা (Territory & Address)</span>
                 </h5>
-                <p className="font-bold text-neutral-900 dark:text-white text-xs leading-relaxed">
-                  {selectedUser.mandatoryAddress?.fullServiceAddress ||
-                    `${selectedUser.mandatoryAddress?.area || ''} ${selectedUser.mandatoryAddress?.unionName || ''}, ${selectedUser.mandatoryAddress?.upazila || ''}, ${selectedUser.mandatoryAddress?.district || 'ঢাকা'}, ${selectedUser.mandatoryAddress?.division || 'ঢাকা'} (পোস্টকোড: ${selectedUser.mandatoryAddress?.postalCode || '1209'})`}
-                </p>
+                <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  {formatAdminTerritoryDisplay(selectedUser, isBn ? 'bn' : 'en')}
+                </div>
+                {selectedUser.mandatoryAddress?.fullServiceAddress ? (
+                  <p className="font-semibold text-neutral-700 dark:text-neutral-200 text-xs leading-relaxed">
+                    {selectedUser.mandatoryAddress.fullServiceAddress}
+                  </p>
+                ) : (selectedUser.mandatoryAddress?.division ||
+                    selectedUser.mandatoryAddress?.district ||
+                    selectedUser.mandatoryAddress?.upazila) ? (
+                  <p className="font-semibold text-neutral-700 dark:text-neutral-200 text-xs leading-relaxed">
+                    {[
+                      selectedUser.mandatoryAddress?.area,
+                      selectedUser.mandatoryAddress?.unionName,
+                      selectedUser.mandatoryAddress?.upazila,
+                      selectedUser.mandatoryAddress?.district,
+                      selectedUser.mandatoryAddress?.division
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}
+                    {selectedUser.mandatoryAddress?.postalCode
+                      ? ` (${selectedUser.mandatoryAddress.postalCode})`
+                      : ''}
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -1749,41 +2161,86 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                 />
               </div>
 
-              {/* Primary Role Selector */}
+              {/* Primary Role Selector (Strictly 10 Approved Roles) */}
               <div className="space-y-1">
                 <label className="font-bold text-neutral-700 dark:text-neutral-300 block">প্রাথমিক পদবী (Primary Role)</label>
                 <select
-                  value={editPrimaryRole}
+                  value={normalizeUserRole(editPrimaryRole)}
+                  disabled={isImmutableSuperAdmin(selectedUser.id) || selectedUser.id === FIXED_SUPER_ADMIN_ID}
                   onChange={(e) => {
-                    const newR = e.target.value as UserRole;
+                    const newR = normalizeUserRole(e.target.value);
+                    const nextRoles = normalizeRoleList(editRoles, newR);
                     setEditPrimaryRole(newR);
-                    if (!editRoles.includes(newR)) {
-                      setEditRoles([...editRoles, newR]);
-                    }
+                    setEditRoles(nextRoles);
+                    setEditTerritory((prev) => adjustTerritoryForRoleChange(prev, newR, nextRoles));
                   }}
-                  className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-bold rounded-xl p-2.5"
+                  className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-bold rounded-xl p-2.5 disabled:opacity-60"
                 >
-                  <option value="customer_networker">১. কাস্টমার ও নেটওয়ার্কার (Customer & Networker - AponCN)</option>
-                  <option value="operations_officer">২. অপারেশন অফিসার (Operation Officer - AponOO)</option>
-                  <option value="vendor_dealer_shop">৩. ভেন্ডর / ডিলার / শপ (Vendor / Dealer / Shop - AponVDS)</option>
-                  <option value="rider">৪. রাইডার (Rider - AponR)</option>
-                  <option value="admin">৫. এডমিন (Admin - AponA)</option>
-                  <option value="super_admin">৬. সুপার এডমিন (Super Admin - AponSA)</option>
-                  <option value="account_officer">৭. একাউন্ট অফিসার (Account Officer - AponAO)</option>
-                  <option value="hr">৮. এইচআর (HR - AponHR)</option>
-                  <option value="customer">কাস্টমার (Legacy Customer)</option>
-                  <option value="network_member">নেটওয়ার্ক মেম্বার (Legacy Network)</option>
-                  <option value="dealer">ডিলার (Legacy Dealer)</option>
-                  <option value="vendor">ভেন্ডর (Legacy Vendor)</option>
-                  <option value="operations_partner">অপারেশনস পার্টনার (Legacy Ops)</option>
-                  <option value="delivery_rider">ডেলিভারি ম্যান (Legacy Rider)</option>
+                  {APPROVED_ROLES.map((roleCode) => {
+                    const def = FINAL_ROLE_DEFINITIONS[roleCode];
+                    return (
+                      <option key={roleCode} value={roleCode}>
+                        {def.nameBn} ({def.nameEn} - {def.prefix.replace('-', '')})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
-              {/* Business Type & Zone Selector for Vendor/Dealer/Shop */}
-              {(editPrimaryRole === 'vendor_dealer_shop' ||
-                editPrimaryRole === 'dealer' ||
-                editPrimaryRole === 'vendor' ||
+              {/* Multi-Role Assignment Checkboxes (Strictly 10 Approved Roles) */}
+              <div className="space-y-1.5 sm:col-span-2 md:col-span-3">
+                <label className="font-bold text-neutral-700 dark:text-neutral-300 block">
+                  {isBn ? 'মাল্টি-রোল অনুমতি (Assigned Approved Roles)' : 'Assigned Approved Roles'}
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-3 bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 rounded-xl">
+                  {APPROVED_ROLES.map((roleCode) => {
+                    const def = FINAL_ROLE_DEFINITIONS[roleCode];
+                    const checked = editRoles.map((r) => normalizeUserRole(r)).includes(roleCode);
+                    const locked =
+                      (isImmutableSuperAdmin(selectedUser.id) || selectedUser.id === FIXED_SUPER_ADMIN_ID) &&
+                      roleCode === 'super_admin';
+                    return (
+                      <label
+                        key={roleCode}
+                        className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 text-indigo-900 dark:text-indigo-200'
+                            : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={locked}
+                          onChange={() => handleToggleRoleSelection(roleCode)}
+                          className="w-3.5 h-3.5 accent-indigo-600"
+                        />
+                        <span className="truncate">{isBn ? def.nameBn : def.nameEn}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Dynamic Role-Based Administrative Territory Selector */}
+              {(getRequiredTerritoryScopeForRole(resolveHighestTerritoryRole(editPrimaryRole, editRoles)) !== null ||
+                isExecutiveNationalRole(resolveHighestTerritoryRole(editPrimaryRole, editRoles))) && (
+                <div className="sm:col-span-2 md:col-span-3">
+                  <AdminTerritorySelector
+                    idPrefix="edit-profile-territory"
+                    primaryRole={editPrimaryRole}
+                    roles={editRoles}
+                    value={editTerritory}
+                    onChange={setEditTerritory}
+                    language={isBn ? 'bn' : 'en'}
+                    showUnassignedWarning
+                  />
+                </div>
+              )}
+
+              {/* Business Type & Zone Selector for Seller */}
+              {(normalizeUserRole(editPrimaryRole) === 'seller' ||
+                editRoles.some((r) => normalizeUserRole(r) === 'seller') ||
                 selectedUser.aponUniqueId?.startsWith('AponVDS-')) && (
                 <>
                   <div className="space-y-1">
@@ -1985,35 +2442,39 @@ export const SuperAdminIDProfileManager: React.FC = () => {
               </h5>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                <div className="space-y-1">
-                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">বিভাগ (Division)</label>
-                  <input
-                    type="text"
-                    value={editDivision}
-                    onChange={(e) => setEditDivision(e.target.value)}
-                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white rounded-xl p-2.5 font-bold"
-                  />
-                </div>
+                {getRequiredTerritoryScopeForRole(resolveHighestTerritoryRole(editPrimaryRole, editRoles)) === null && (
+                  <>
+                    <div className="space-y-1">
+                      <label className="font-bold text-neutral-700 dark:text-neutral-300 block">বিভাগ (Division)</label>
+                      <input
+                        type="text"
+                        value={editDivision}
+                        onChange={(e) => setEditDivision(e.target.value)}
+                        className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white rounded-xl p-2.5 font-bold"
+                      />
+                    </div>
 
-                <div className="space-y-1">
-                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">জেলা (District)</label>
-                  <input
-                    type="text"
-                    value={editDistrict}
-                    onChange={(e) => setEditDistrict(e.target.value)}
-                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white rounded-xl p-2.5 font-bold"
-                  />
-                </div>
+                    <div className="space-y-1">
+                      <label className="font-bold text-neutral-700 dark:text-neutral-300 block">জেলা (District)</label>
+                      <input
+                        type="text"
+                        value={editDistrict}
+                        onChange={(e) => setEditDistrict(e.target.value)}
+                        className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white rounded-xl p-2.5 font-bold"
+                      />
+                    </div>
 
-                <div className="space-y-1">
-                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">উপজেলা / থানা (Upazila)</label>
-                  <input
-                    type="text"
-                    value={editUpazila}
-                    onChange={(e) => setEditUpazila(e.target.value)}
-                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white rounded-xl p-2.5 font-bold"
-                  />
-                </div>
+                    <div className="space-y-1">
+                      <label className="font-bold text-neutral-700 dark:text-neutral-300 block">উপজেলা / থানা (Upazila)</label>
+                      <input
+                        type="text"
+                        value={editUpazila}
+                        onChange={(e) => setEditUpazila(e.target.value)}
+                        className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white rounded-xl p-2.5 font-bold"
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div className="space-y-1">
                   <label className="font-bold text-neutral-700 dark:text-neutral-300 block">পোস্টকোড (Postal Code)</label>
@@ -2037,12 +2498,12 @@ export const SuperAdminIDProfileManager: React.FC = () => {
                 </div>
 
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">সম্পূর্ণ ঠিকানা (Full Service Address)</label>
-                  <input
-                    type="text"
+                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">সম্পূর্ণ ঠিকানা (Full Service Address) *</label>
+                  <textarea
+                    rows={3}
                     value={editFullAddress}
                     onChange={(e) => setEditFullAddress(e.target.value)}
-                    placeholder="বাড়ি নং, রোড নং, বিস্তারিত ঠিকানা"
+                    placeholder="বাড়ি নং, রোড নং, বিস্তারিত ঠিকানা..."
                     className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white rounded-xl p-2.5"
                   />
                 </div>
@@ -2365,6 +2826,266 @@ export const SuperAdminIDProfileManager: React.FC = () => {
               >
                 {confirmationDialog.confirmButtonText || 'নিশ্চিত করুন'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ========================================================================= */}
+      {/* 6. CREATE NEW REAL USER MODAL (SUPER ADMIN ONLY) */}
+      {/* ========================================================================= */}
+      {showCreateModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-3xl w-full max-w-xl p-6 sm:p-8 shadow-2xl space-y-5 my-auto relative">
+            <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-4">
+              <div className="flex items-center gap-2">
+                <UserPlus className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                <h3 className="font-black text-lg text-neutral-900 dark:text-white">
+                  {isBn ? 'নতুন নিবন্ধিত ইউজার তৈরি করুন' : 'Create New Registered User'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-400"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSubmitCreateUser(e)} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-1">
+                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">পূর্ণ নাম (Full Name) *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newFullName}
+                    onChange={(e) => setNewFullName(e.target.value)}
+                    placeholder="ব্যবহারকারীর পূর্ণ নাম"
+                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-bold rounded-xl p-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">মোবাইল নম্বর *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newMobileNumber}
+                    onChange={(e) => setNewMobileNumber(e.target.value)}
+                    placeholder="017XXXXXXXX"
+                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-mono font-bold rounded-xl p-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">ইমেইল ঠিকানা</label>
+                  <input
+                    type="email"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="user@example.com"
+                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-bold rounded-xl p-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">প্রাথমিক পাসওয়ার্ড (ঐচ্ছিক, ন্যূনতম ৬ অক্ষর)</label>
+                  <input
+                    type="password"
+                    value={newUserPassword}
+                    onChange={(e) => setNewUserPassword(e.target.value)}
+                    placeholder="******"
+                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-mono font-bold rounded-xl p-2.5"
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">অনুমোদিত ভূমিকা (Primary Role) *</label>
+                  <select
+                    value={newPrimaryRole}
+                    onChange={(e) => {
+                      const nextRole = normalizeUserRole(e.target.value);
+                      setNewPrimaryRole(nextRole);
+                      setNewTerritory((prev) => adjustTerritoryForRoleChange(prev, nextRole, [nextRole]));
+                    }}
+                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-bold rounded-xl p-2.5"
+                  >
+                    {APPROVED_ROLES.map((roleCode) => {
+                      const def = FINAL_ROLE_DEFINITIONS[roleCode];
+                      return (
+                        <option key={roleCode} value={roleCode}>
+                          {def.nameBn} ({def.nameEn} - {def.prefix.replace('-', '')})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                {newPrimaryRole === 'seller' && (
+                  <>
+                    <div className="space-y-1">
+                      <label className="font-bold text-neutral-700 dark:text-neutral-300 block">দোকান / শপের নাম</label>
+                      <input
+                        type="text"
+                        value={newShopName}
+                        onChange={(e) => setNewShopName(e.target.value)}
+                        placeholder="আপন বাজার আউটলেট"
+                        className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-bold rounded-xl p-2.5"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-bold text-neutral-700 dark:text-neutral-300 block">ব্যবসায়ের ধরন</label>
+                      <select
+                        value={newBusinessType}
+                        onChange={(e) => setNewBusinessType(e.target.value as BusinessType)}
+                        className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-bold rounded-xl p-2.5"
+                      >
+                        <option value="Dealer">Dealer</option>
+                        <option value="Vendor">Vendor</option>
+                        <option value="Shop">Shop</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+
+                {isTerritoryAdminRole(newPrimaryRole) || isExecutiveNationalRole(newPrimaryRole) ? (
+                  <div className="sm:col-span-2">
+                    <AdminTerritorySelector
+                      idPrefix="create-admin-territory"
+                      primaryRole={newPrimaryRole}
+                      roles={[newPrimaryRole]}
+                      value={newTerritory}
+                      onChange={setNewTerritory}
+                      language={isBn ? 'bn' : 'en'}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-bold text-neutral-700 dark:text-neutral-300 block">জোন নির্বাচন (Zone - ঐচ্ছিক)</label>
+                    <select
+                      value={newZoneId}
+                      onChange={(e) => setNewZoneId(e.target.value)}
+                      className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white font-bold rounded-xl p-2.5"
+                    >
+                      <option value="">নির্দিষ্ট জোন নির্বাচন করুন (ঐচ্ছিক)</option>
+                      {getAllDeliveryZones().map((z) => (
+                        <option key={z.zone_id} value={z.zone_id}>
+                          {z.district_name} — {z.zone_name_bn} ({z.zone_name})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="font-bold text-neutral-700 dark:text-neutral-300 block">পূর্ণাঙ্গ সেবা ঠিকানা (Full Service Address)</label>
+                  <textarea
+                    rows={3}
+                    value={newFullAddress}
+                    onChange={(e) => setNewFullAddress(e.target.value)}
+                    placeholder="বাড়ি নং, রোড নং, বিস্তারিত ঠিকানা..."
+                    className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white rounded-xl p-2.5"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-4 border-t border-neutral-200 dark:border-neutral-800">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-5 py-2.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 font-bold text-xs rounded-xl"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCreatingUser}
+                  className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl shadow-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isCreatingUser ? <RefreshCw className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                  <span>{isCreatingUser ? 'তৈরি হচ্ছে...' : 'ইউজার তৈরি ও সংরক্ষণ'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 7. AUDIT & CLEAN CONFIRMED DEMO IDS MODAL (SUPER ADMIN ONLY) */}
+      {/* ========================================================================= */}
+      {showDemoCleanupModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-3xl w-full max-w-lg p-6 shadow-2xl space-y-5 my-auto relative">
+            <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-4">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-6 h-6 text-amber-500" />
+                <h3 className="font-black text-base text-neutral-900 dark:text-white">
+                  {isBn ? 'নিশ্চিতকৃত ডেমো / সিড আইডি অডিট ও ক্লিনআপ' : 'Confirmed Demo ID Audit & Cleanup'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDemoCleanupModal(false)}
+                className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-400"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-xs space-y-3">
+              <p className="text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                শুধুমাত্র নিশ্চিতকৃত ডেমো/সিড অ্যাকাউন্ট যাচাই করে নিরাপদে অপসারণ করা হবে। প্রকৃত কাস্টমার, সেলার, নেটওয়ার্কার, অর্ডার, রেফারেল ট্রি ও ওয়ালেট ইতিহাস সম্পূর্ণ সংরক্ষিত থাকবে।
+              </p>
+
+              {isScanningDemos ? (
+                <div className="p-6 text-center bg-neutral-50 dark:bg-neutral-800/60 rounded-2xl flex items-center justify-center gap-2 font-bold text-neutral-600 dark:text-neutral-300">
+                  <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                  <span>ডেমো অ্যাকাউন্ট স্ক্যান হচ্ছে...</span>
+                </div>
+              ) : demoPreviewResult ? (
+                <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-neutral-600 dark:text-neutral-300">অপসারণযোগ্য নিশ্চিতকৃত ডেমো আইডি:</span>
+                    <span className="font-mono font-black text-sm text-amber-600 dark:text-amber-400 tabular-nums">
+                      {demoPreviewResult.removedCount} টি
+                    </span>
+                  </div>
+                  {demoPreviewResult.removedUserIds.length > 0 ? (
+                    <div className="max-h-36 overflow-y-auto bg-white dark:bg-neutral-900 p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 font-mono text-[11px] space-y-1 text-neutral-800 dark:text-neutral-200">
+                      {demoPreviewResult.removedUserIds.map((id) => (
+                        <div key={id}>{id}</div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-emerald-600 dark:text-emerald-400 font-bold">
+                      কোনো অবশিষ্ট ডেমো বা ফেক আইডি পাওয়া যায়নি। ডাটাবেজ পরিষ্কার রয়েছে।
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-neutral-200 dark:border-neutral-800">
+              <button
+                type="button"
+                onClick={() => setShowDemoCleanupModal(false)}
+                className="px-4 py-2 bg-neutral-200 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 font-bold text-xs rounded-xl"
+              >
+                বন্ধ করুন
+              </button>
+              {demoPreviewResult && demoPreviewResult.removedCount > 0 && (
+                <button
+                  type="button"
+                  disabled={isCleaningDemos}
+                  onClick={() => void handleConfirmDemoCleanup()}
+                  className="px-5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl shadow-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isCleaningDemos ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                  <span>{isCleaningDemos ? 'অপসারণ হচ্ছে...' : 'ডেমো আইডি নিরাপদে মুছে ফেলুন'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

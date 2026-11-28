@@ -166,7 +166,7 @@ export const GoogleMapLogisticsView: React.FC = () => {
                     {hub.title}
                   </div>
                   <div className={`p-2 rounded-full shadow-xl border-2 border-white ${
-                    hub.type === 'warehouse' ? 'bg-blue-600' : 'bg-emerald-500 animate-bounce'
+                    hub.type === 'warehouse' ? 'bg-blue-600' : 'bg-emerald-500'
                   }`}>
                     {hub.type === 'warehouse' ? (
                       <Building2 className="w-4 h-4 text-white" />

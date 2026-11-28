@@ -7,7 +7,8 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import type { Gender, ServiceAddress, UserRole } from '../types';
+import type { AccountStatus, Gender, ServiceAddress, UserRole } from '../types';
+import { isApprovedRole, normalizeRoleList, normalizeUserRole } from '../lib/rbac';
 import { isValidEmailAddress } from './companySettingsStore';
 
 export interface CompanyAccountAuthRecord {
@@ -26,6 +27,7 @@ export interface CompanyAccountAuthRecord {
   placementPosition: 'ROOT' | 'LEFT' | 'RIGHT';
   primaryRole: UserRole;
   roles: UserRole[];
+  accountStatus: AccountStatus;
   passwordHash: string;
   mustChangePassword: boolean;
   passwordChangedAt?: string;
@@ -89,7 +91,7 @@ function buildCanonicalFirst7CompanyAccounts(): CompanyAccountAuthRecord[] {
       parentCompanyId: null,
       placementPosition: 'ROOT',
       primaryRole: 'super_admin',
-      roles: ['super_admin', 'network_member', 'customer']
+      roles: ['super_admin', 'networker', 'customer']
     },
     {
       userId: 'usr-leader-001',
@@ -99,8 +101,8 @@ function buildCanonicalFirst7CompanyAccounts(): CompanyAccountAuthRecord[] {
       mobileNumber: '01711223344',
       parentCompanyId: 'AB-1000000001',
       placementPosition: 'LEFT',
-      primaryRole: 'network_member',
-      roles: ['network_member', 'customer']
+      primaryRole: 'networker',
+      roles: ['networker', 'customer']
     },
     {
       userId: 'usr-leader-002',
@@ -110,8 +112,8 @@ function buildCanonicalFirst7CompanyAccounts(): CompanyAccountAuthRecord[] {
       mobileNumber: '01811223344',
       parentCompanyId: 'AB-1000000001',
       placementPosition: 'RIGHT',
-      primaryRole: 'network_member',
-      roles: ['network_member', 'customer']
+      primaryRole: 'networker',
+      roles: ['networker', 'customer']
     },
     {
       userId: 'usr-member-003',
@@ -121,8 +123,8 @@ function buildCanonicalFirst7CompanyAccounts(): CompanyAccountAuthRecord[] {
       mobileNumber: '01911223344',
       parentCompanyId: 'AB-1000000002',
       placementPosition: 'LEFT',
-      primaryRole: 'network_member',
-      roles: ['network_member', 'customer']
+      primaryRole: 'networker',
+      roles: ['networker', 'customer']
     },
     {
       userId: 'usr-member-004',
@@ -132,8 +134,8 @@ function buildCanonicalFirst7CompanyAccounts(): CompanyAccountAuthRecord[] {
       mobileNumber: '01611223344',
       parentCompanyId: 'AB-1000000002',
       placementPosition: 'RIGHT',
-      primaryRole: 'network_member',
-      roles: ['network_member', 'customer']
+      primaryRole: 'networker',
+      roles: ['networker', 'customer']
     },
     {
       userId: 'usr-member-005',
@@ -143,8 +145,8 @@ function buildCanonicalFirst7CompanyAccounts(): CompanyAccountAuthRecord[] {
       mobileNumber: '01511223344',
       parentCompanyId: 'AB-1000000003',
       placementPosition: 'LEFT',
-      primaryRole: 'network_member',
-      roles: ['network_member', 'customer']
+      primaryRole: 'networker',
+      roles: ['networker', 'customer']
     },
     {
       userId: 'usr-member-006',
@@ -154,14 +156,15 @@ function buildCanonicalFirst7CompanyAccounts(): CompanyAccountAuthRecord[] {
       mobileNumber: '01799887766',
       parentCompanyId: 'AB-1000000003',
       placementPosition: 'RIGHT',
-      primaryRole: 'network_member',
-      roles: ['network_member', 'customer']
+      primaryRole: 'networker',
+      roles: ['networker', 'customer']
     }
   ];
 
   return defs.map((d) => ({
     ...d,
     username: d.companyId,
+    accountStatus: 'active' as AccountStatus,
     passwordHash: scryptHashPassword(INITIAL_DEFAULT_CREDENTIAL),
     mustChangePassword: true,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -218,9 +221,22 @@ export function createCompanyAccountsAuthStore(customStorePath?: string) {
           }
 
           // Reconcile canonical 7 accounts without creating duplicates and preserving saved profile & password changes
+          let migrated = false;
           const merged: CompanyAccountAuthRecord[] = canonical.map((canon) => {
             const existing = existingByCompanyId.get(canon.companyId);
             if (!existing) return canon;
+            const normPrimary = existing.primaryRole ? normalizeUserRole(existing.primaryRole) : canon.primaryRole;
+            const normRoles =
+              Array.isArray(existing.roles) && existing.roles.length > 0
+                ? normalizeRoleList(existing.roles, normPrimary)
+                : canon.roles;
+            if (
+              existing.primaryRole !== normPrimary ||
+              JSON.stringify(existing.roles) !== JSON.stringify(normRoles) ||
+              !existing.accountStatus
+            ) {
+              migrated = true;
+            }
             return {
               ...canon,
               fullName: existing.fullName || canon.fullName,
@@ -231,8 +247,12 @@ export function createCompanyAccountsAuthStore(customStorePath?: string) {
               dateOfBirth: existing.dateOfBirth,
               gender: existing.gender,
               mandatoryAddress: existing.mandatoryAddress,
-              primaryRole: existing.primaryRole || canon.primaryRole,
-              roles: Array.isArray(existing.roles) && existing.roles.length > 0 ? existing.roles : canon.roles,
+              accountStatus: existing.accountStatus || 'active',
+              primaryRole: canon.companyId === 'AB-1000000001' ? 'super_admin' : normPrimary,
+              roles:
+                canon.companyId === 'AB-1000000001'
+                  ? normalizeRoleList(['super_admin', ...normRoles], 'super_admin')
+                  : normRoles,
               passwordHash: existing.passwordHash || canon.passwordHash,
               mustChangePassword:
                 typeof existing.mustChangePassword === 'boolean'
@@ -247,7 +267,7 @@ export function createCompanyAccountsAuthStore(customStorePath?: string) {
             version: 1,
             accounts: merged
           };
-          if (merged.length !== parsed.accounts.length) {
+          if (merged.length !== parsed.accounts.length || migrated) {
             writeAtomicSync(payload);
           }
           cached = payload;
@@ -315,6 +335,15 @@ export function createCompanyAccountsAuthStore(customStorePath?: string) {
             authenticated: false,
             statusCode: 404,
             message: 'Company account identifier not found in server auth store.'
+          };
+        }
+
+        if (match.accountStatus && match.accountStatus !== 'active') {
+          return {
+            matchedAccountRecord: true,
+            authenticated: false,
+            statusCode: 403,
+            message: 'আপনার অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় বা সাসপেন্ড রয়েছে।'
           };
         }
 
@@ -536,6 +565,23 @@ export function createCompanyAccountsAuthStore(customStorePath?: string) {
           };
         }
 
+        if (params.allowAdminFields) {
+          if (up.primaryRole !== undefined && !isApprovedRole(up.primaryRole)) {
+            return {
+              success: false,
+              statusCode: 400,
+              message: `অবৈধ রোল '${up.primaryRole}'। শুধুমাত্র অনুমোদিত ১২টি রোল গ্রহণযোগ্য।`
+            };
+          }
+          if (Array.isArray(up.roles) && up.roles.some((r) => !isApprovedRole(r))) {
+            return {
+              success: false,
+              statusCode: 400,
+              message: 'অবৈধ রোল তালিকা! শুধুমাত্র অনুমোদিত ১২টি রোল গ্রহণযোগ্য।'
+            };
+          }
+        }
+
         if (params.allowAdminFields && existing.companyId === 'AB-1000000001') {
           if (up.primaryRole && up.primaryRole !== 'super_admin') {
             return {
@@ -571,6 +617,20 @@ export function createCompanyAccountsAuthStore(customStorePath?: string) {
             }
           : existing.mandatoryAddress;
 
+        const nextPrimaryRole: UserRole =
+          params.allowAdminFields && up.primaryRole
+            ? existing.companyId === 'AB-1000000001'
+              ? 'super_admin'
+              : normalizeUserRole(up.primaryRole)
+            : existing.primaryRole;
+
+        const nextRoles: UserRole[] =
+          params.allowAdminFields && Array.isArray(up.roles) && up.roles.length > 0
+            ? existing.companyId === 'AB-1000000001'
+              ? normalizeRoleList(['super_admin', ...up.roles], 'super_admin')
+              : normalizeRoleList(up.roles, nextPrimaryRole)
+            : existing.roles;
+
         const updated: CompanyAccountAuthRecord = {
           ...existing,
           fullName: nextFullName,
@@ -586,18 +646,8 @@ export function createCompanyAccountsAuthStore(customStorePath?: string) {
             up.dateOfBirth !== undefined ? String(up.dateOfBirth).trim() : existing.dateOfBirth,
           gender: up.gender !== undefined ? up.gender : existing.gender,
           mandatoryAddress: nextAddress,
-          roles:
-            params.allowAdminFields && Array.isArray(up.roles) && up.roles.length > 0
-              ? existing.companyId === 'AB-1000000001'
-                ? Array.from(new Set<UserRole>(['super_admin', ...up.roles]))
-                : up.roles
-              : existing.roles,
-          primaryRole:
-            params.allowAdminFields && up.primaryRole
-              ? existing.companyId === 'AB-1000000001'
-                ? 'super_admin'
-                : up.primaryRole
-              : existing.primaryRole,
+          roles: nextRoles,
+          primaryRole: nextPrimaryRole,
           updatedAt: nowIso
         };
 
@@ -611,6 +661,121 @@ export function createCompanyAccountsAuthStore(customStorePath?: string) {
           success: true,
           statusCode: 200,
           message: `অ্যাকাউন্ট '${updated.companyId}' এর প্রোফাইল তথ্য সফলভাবে আপডেট হয়েছে।`,
+          account: sanitizeAccount(updated)
+        };
+      });
+    },
+
+    resetPasswordBySuperAdmin: async (params: {
+      identifierOrUserId: string;
+      newPassword: string;
+      forceChangeOnNextLogin?: boolean;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      account?: SanitizedCompanyAccount;
+    }> => {
+      return runWithLock(() => {
+        const payload = loadAndDeduplicate();
+        const cleanId = (params.identifierOrUserId || '').trim();
+        const upper = cleanId.toUpperCase();
+        const lower = cleanId.toLowerCase();
+
+        const idx = payload.accounts.findIndex(
+          (a) =>
+            a.companyId.toUpperCase() === upper ||
+            a.username.toUpperCase() === upper ||
+            a.userId.toLowerCase() === lower
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'কোম্পানি অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।' };
+        }
+
+        const cleanNew = (params.newPassword || '').trim();
+        if (cleanNew.length < 6) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!'
+          };
+        }
+        if (cleanNew === INITIAL_DEFAULT_CREDENTIAL) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: 'নিরাপত্তার স্বার্থে ডিফল্ট পাসওয়ার্ড (12345678) সেট করা যাবে না।'
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        const updated: CompanyAccountAuthRecord = {
+          ...payload.accounts[idx],
+          passwordHash: scryptHashPassword(cleanNew),
+          mustChangePassword: Boolean(params.forceChangeOnNextLogin ?? false),
+          passwordChangedAt: nowIso,
+          updatedAt: nowIso
+        };
+
+        const nextAccounts = [...payload.accounts];
+        nextAccounts[idx] = updated;
+        writeAtomicSync({ ...payload, accounts: nextAccounts });
+        cached = { ...payload, accounts: nextAccounts };
+
+        return {
+          success: true,
+          statusCode: 200,
+          message: `অ্যাকাউন্ট '${updated.companyId}' এর পাসওয়ার্ড স্থায়ীভাবে আপডেট করা হয়েছে।`,
+          account: sanitizeAccount(updated)
+        };
+      });
+    },
+
+    updateStatusBySuperAdmin: async (params: {
+      identifierOrUserId: string;
+      accountStatus: AccountStatus;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      account?: SanitizedCompanyAccount;
+    }> => {
+      return runWithLock(() => {
+        const payload = loadAndDeduplicate();
+        const cleanId = (params.identifierOrUserId || '').trim();
+        const upper = cleanId.toUpperCase();
+        const lower = cleanId.toLowerCase();
+        const idx = payload.accounts.findIndex(
+          (a) =>
+            a.companyId.toUpperCase() === upper ||
+            a.username.toUpperCase() === upper ||
+            a.userId.toLowerCase() === lower
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'কোম্পানি অ্যাকাউন্টটি খুঁজে পাওয়া যায়নি।' };
+        }
+        const target = payload.accounts[idx];
+        if (target.companyId === 'AB-1000000001' && params.accountStatus !== 'active') {
+          return {
+            success: false,
+            statusCode: 403,
+            message: 'কোম্পানি মাস্টার সুপার এডমিন (AB-1000000001) নিষ্ক্রিয় করা যাবে না।'
+          };
+        }
+        const nowIso = new Date().toISOString();
+        const updated: CompanyAccountAuthRecord = {
+          ...target,
+          accountStatus: params.accountStatus,
+          updatedAt: nowIso
+        };
+        const nextAccounts = [...payload.accounts];
+        nextAccounts[idx] = updated;
+        writeAtomicSync({ ...payload, accounts: nextAccounts });
+        cached = { ...payload, accounts: nextAccounts };
+        return {
+          success: true,
+          statusCode: 200,
+          message: `অ্যাকাউন্ট '${updated.companyId}' এর স্ট্যাটাস আপডেট করা হয়েছে।`,
           account: sanitizeAccount(updated)
         };
       });

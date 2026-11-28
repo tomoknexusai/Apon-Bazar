@@ -19,7 +19,13 @@
  */
 
 import { Product, DealerPoint, DealerStockLocation } from '../types';
-import { getZoneByUpazila, getZoneById, DeliveryZone } from './DeliveryZoneService';
+import {
+  getZoneByUpazila,
+  getZoneById,
+  tryResolveZoneFromAddress,
+  canonicalizeZoneId,
+  isSameZone
+} from './DeliveryZoneService';
 
 export interface RegisteredDealerProfile {
   dealerId: string;
@@ -38,7 +44,7 @@ export interface RegisteredDealerProfile {
   updatedAt: string;
 }
 
-// 7 Official Bangladesh Dealer Registrations with Trade License Names linked to real Upazila Zones
+// 7 Official Bangladesh Dealer Registrations with Trade License Names linked to canonical Upazila Zones
 export const INITIAL_REGISTERED_DEALERS: RegisteredDealerProfile[] = [
   {
     dealerId: 'DLR-THAK-001',
@@ -66,7 +72,7 @@ export const INITIAL_REGISTERED_DEALERS: RegisteredDealerProfile[] = [
     division: 'রংপুর',
     district: 'নীলফামারী',
     upazila: 'সৈয়দপুর',
-    zoneId: 'upz_425',
+    zoneId: 'upz_422',
     zoneName: 'Saidpur Zone',
     isActive: true,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -82,7 +88,7 @@ export const INITIAL_REGISTERED_DEALERS: RegisteredDealerProfile[] = [
     division: 'রংপুর',
     district: 'দিনাজপুর',
     upazila: 'দিনাজপুর সদর',
-    zoneId: 'upz_408',
+    zoneId: 'upz_412',
     zoneName: 'Dinajpur Sadar Zone',
     isActive: true,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -98,8 +104,8 @@ export const INITIAL_REGISTERED_DEALERS: RegisteredDealerProfile[] = [
     division: 'ঢাকা',
     district: 'ঢাকা',
     upazila: 'মিরপুর',
-    zoneId: 'upz_101',
-    zoneName: 'Mirpur Zone',
+    zoneId: 'upz_493',
+    zoneName: 'Dhaka North City Corporation Zone',
     isActive: true,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z'
@@ -114,8 +120,8 @@ export const INITIAL_REGISTERED_DEALERS: RegisteredDealerProfile[] = [
     division: 'চট্টগ্রাম',
     district: 'চট্টগ্রাম',
     upazila: 'কোতোয়ালী',
-    zoneId: 'upz_201',
-    zoneName: 'Kotwali Zone',
+    zoneId: 'upz_498',
+    zoneName: 'Chattogram City Corporation Zone',
     isActive: true,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z'
@@ -130,8 +136,8 @@ export const INITIAL_REGISTERED_DEALERS: RegisteredDealerProfile[] = [
     division: 'রাজশাহী',
     district: 'রাজশাহী',
     upazila: 'বোয়ালিয়া',
-    zoneId: 'upz_301',
-    zoneName: 'Boalia Zone',
+    zoneId: 'upz_495',
+    zoneName: 'Rajshahi City Corporation Zone',
     isActive: true,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z'
@@ -146,7 +152,7 @@ export const INITIAL_REGISTERED_DEALERS: RegisteredDealerProfile[] = [
     division: 'সিলেট',
     district: 'সিলেট',
     upazila: 'সিলেট সদর',
-    zoneId: 'upz_501',
+    zoneId: 'upz_281',
     zoneName: 'Sylhet Sadar Zone',
     isActive: true,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -157,7 +163,7 @@ export const INITIAL_REGISTERED_DEALERS: RegisteredDealerProfile[] = [
 const DEALER_REGISTRY_STORAGE_KEY = 'apon_bazar_dealer_registry_v1';
 
 /**
- * Loads registered dealers from local storage or returns defaults
+ * Loads registered dealers from local storage or returns defaults (canonicalizing legacy zoneIds)
  */
 export function getRegisteredDealers(): RegisteredDealerProfile[] {
   if (typeof window === 'undefined') return INITIAL_REGISTERED_DEALERS;
@@ -165,7 +171,12 @@ export function getRegisteredDealers(): RegisteredDealerProfile[] {
     const raw = localStorage.getItem(DEALER_REGISTRY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((d: RegisteredDealerProfile) => ({
+          ...d,
+          zoneId: canonicalizeZoneId(d.zoneId) || getZoneByUpazila(d.upazila, d.district, d.division).zone_id
+        }));
+      }
     }
   } catch (err) {
     console.error('Failed to load dealer registry:', err);
@@ -195,8 +206,10 @@ export function saveRegisteredDealer(profile: Omit<RegisteredDealerProfile, 'zon
   const all = getRegisteredDealers();
   const existingIdx = all.findIndex((d) => d.dealerId === profile.dealerId);
 
-  // Derive stable Zone from Division -> District -> Upazila
-  const derivedZone = getZoneByUpazila(profile.upazila, profile.district, profile.division);
+  // Derive stable Zone from explicit zoneId or Division -> District -> Upazila
+  const derivedZone =
+    (profile.zoneId ? getZoneById(profile.zoneId) : undefined) ||
+    getZoneByUpazila(profile.upazila, profile.district, profile.division);
   const zoneId = derivedZone.zone_id;
   const zoneName = derivedZone.zone_name;
 
@@ -220,10 +233,104 @@ export function saveRegisteredDealer(profile: Omit<RegisteredDealerProfile, 'zon
 }
 
 /**
- * Resolves the primary stock location for a product.
+ * Resolves the canonical zoneId of a product when it has a primary single-zone assignment.
+ */
+export function resolveProductPrimaryZoneId(product: Partial<Product>): string | undefined {
+  if (product.zone_id) {
+    const canon = canonicalizeZoneId(product.zone_id);
+    if (canon) return canon;
+  }
+  if (product.upazila || product.district) {
+    const z = tryResolveZoneFromAddress({
+      upazila: product.upazila,
+      district: product.district,
+      division: (product as any).division_name || (product as any).division
+    });
+    if (z) return z.zone_id;
+  }
+  if (product.dealer_id) {
+    const found = getRegisteredDealers().find((d) => d.dealerId === product.dealer_id);
+    if (found) return canonicalizeZoneId(found.zoneId);
+  }
+  if (product.dealerStocks && product.dealerStocks.length > 0) {
+    return canonicalizeZoneId(product.dealerStocks[0].zoneId);
+  }
+  return undefined;
+}
+
+/**
+ * Returns the exact DealerStockLocation entry for a given zoneId if stocked in that zone.
+ */
+export function getProductZoneDealer(product: Partial<Product>, zoneId?: string | null): DealerStockLocation | undefined {
+  const targetCanon = canonicalizeZoneId(zoneId);
+  if (!targetCanon) return undefined;
+
+  if (product.dealerStocks && product.dealerStocks.length > 0) {
+    const match = product.dealerStocks.find((ds) => {
+      const dsZone = canonicalizeZoneId(ds.zoneId) || tryResolveZoneFromAddress({ upazila: ds.upazila, district: ds.district, division: ds.division })?.zone_id;
+      return isSameZone(dsZone, targetCanon);
+    });
+    if (match) {
+      return {
+        ...match,
+        zoneId: targetCanon
+      };
+    }
+  }
+
+  const primaryZoneId = resolveProductPrimaryZoneId(product);
+  if (primaryZoneId && isSameZone(primaryZoneId, targetCanon)) {
+    const zoneObj = getZoneById(targetCanon);
+    const totalStock = product.stock ?? product.stockQuantity ?? 0;
+    const regDealer = product.dealer_id
+      ? getRegisteredDealers().find((d) => d.dealerId === product.dealer_id)
+      : getRegisteredDealers().find((d) => isSameZone(d.zoneId, targetCanon));
+
+    return {
+      dealerId: product.dealer_id || regDealer?.dealerId || `DLR-${targetCanon}`,
+      dealerOwnerName: product.dealerOwnerName || product.dealer_name || regDealer?.dealerOwnerName || 'অনুমোদিত ডিলার',
+      tradeLicenseBusinessName: product.tradeLicenseBusinessName || product.dealer_shop_name || product.vendorShopName || regDealer?.tradeLicenseBusinessName || zoneObj?.zone_point_name || 'আপন বাজার ডিলার পয়েন্ট',
+      tradeLicenseNumber: product.tradeLicenseNumber || regDealer?.tradeLicenseNumber || '',
+      contactPhone: regDealer?.contactPhone,
+      address: regDealer?.address || zoneObj?.zone_point_address,
+      division: regDealer?.division || zoneObj?.division_name || '',
+      district: product.district || regDealer?.district || zoneObj?.district_name || '',
+      upazila: product.upazila || regDealer?.upazila || zoneObj?.upazila_name || '',
+      zoneId: targetCanon,
+      zoneName: product.zone_name_bn || product.zone_name || zoneObj?.zone_name_bn || '',
+      stock: totalStock,
+      availableStock: totalStock
+    };
+  }
+
+  return undefined;
+}
+
+/**
+ * Returns the available stock quantity of a product strictly in the specified Zone.
+ */
+export function getProductZoneStock(product: Partial<Product>, zoneId?: string | null): number {
+  const entry = getProductZoneDealer(product, zoneId);
+  if (!entry) return 0;
+  return Math.max(0, entry.availableStock ?? entry.stock ?? 0);
+}
+
+/**
+ * STRICT Zone availability check: true ONLY if product exists & has stock > 0 in target zoneId.
+ */
+export function isProductAvailableInZone(product: Partial<Product>, zoneId?: string | null): boolean {
+  if (!zoneId) return false;
+  return getProductZoneStock(product, zoneId) > 0;
+}
+
+/**
+ * Resolves the stock location for a product, prioritizing targetZoneId if supplied.
  * Guarantees Trade License Business Name display (NO generic warehouse name).
  */
-export function getProductStockLocation(product: Partial<Product>): {
+export function getProductStockLocation(
+  product: Partial<Product>,
+  targetZoneId?: string | null
+): {
   dealerId: string;
   dealerOwnerName: string;
   tradeLicenseBusinessName: string;
@@ -233,75 +340,110 @@ export function getProductStockLocation(product: Partial<Product>): {
   upazilaName: string;
   availableStock: number;
 } {
-  // If product already has tradeLicenseBusinessName explicitly
+  // 1. Prioritize exact targetZoneId match (for customer active zone or dealer zone)
+  if (targetZoneId) {
+    const matchedZoneEntry = getProductZoneDealer(product, targetZoneId);
+    if (matchedZoneEntry) {
+      const zoneObj = getZoneById(matchedZoneEntry.zoneId);
+      return {
+        dealerId: matchedZoneEntry.dealerId,
+        dealerOwnerName: matchedZoneEntry.dealerOwnerName || 'অনুমোদিত ডিলার',
+        tradeLicenseBusinessName: matchedZoneEntry.tradeLicenseBusinessName,
+        tradeLicenseNumber: matchedZoneEntry.tradeLicenseNumber || '',
+        zoneId: matchedZoneEntry.zoneId,
+        zoneName: zoneObj?.zone_name_bn || matchedZoneEntry.zoneName,
+        upazilaName: matchedZoneEntry.upazila,
+        availableStock: matchedZoneEntry.availableStock ?? matchedZoneEntry.stock ?? 0
+      };
+    }
+  }
+
+  // 2. If product already has tradeLicenseBusinessName explicitly
   if (product.tradeLicenseBusinessName && product.tradeLicenseBusinessName.trim()) {
-    const rawZone = product.zone_name_bn || product.zone_name || (product.upazila ? `${product.upazila} জোন` : 'ঠাকুরগাঁও সদর জোন');
+    const resolvedZoneId = resolveProductPrimaryZoneId(product) || 'upz_435';
+    const zoneObj = getZoneById(resolvedZoneId);
+    const rawZone = product.zone_name_bn || zoneObj?.zone_name_bn || product.zone_name || (product.upazila ? `${product.upazila} জোন` : 'জোন নির্ধারিত নয়');
     return {
       dealerId: product.dealer_id || 'DLR-THAK-001',
-      dealerOwnerName: product.dealerOwnerName || product.dealer_name || 'মোঃ আব্দুর রহমান',
+      dealerOwnerName: product.dealerOwnerName || product.dealer_name || 'অনুমোদিত ডিলার',
       tradeLicenseBusinessName: product.tradeLicenseBusinessName.trim(),
-      tradeLicenseNumber: product.tradeLicenseNumber || 'TRAD/THAK/2026/0192',
-      zoneId: product.zone_id || 'upz_435',
+      tradeLicenseNumber: product.tradeLicenseNumber || '',
+      zoneId: resolvedZoneId,
       zoneName: rawZone,
-      upazilaName: product.upazila || 'ঠাকুরগাঁও সদর',
+      upazilaName: product.upazila || zoneObj?.upazila_name || '',
       availableStock: product.stock ?? product.stockQuantity ?? 0
     };
   }
 
-  // If product has multi-zone stocks, use the first dealer stock
+  // 3. If product has explicit dealerStocks, use the first dealer stock
   if (product.dealerStocks && product.dealerStocks.length > 0) {
     const first = product.dealerStocks[0];
+    const canonZone = canonicalizeZoneId(first.zoneId) || first.zoneId;
+    const zoneObj = getZoneById(canonZone);
     return {
       dealerId: first.dealerId,
-      dealerOwnerName: first.dealerOwnerName || 'মোঃ আব্দুর রহমান',
+      dealerOwnerName: first.dealerOwnerName || 'অনুমোদিত ডিলার',
       tradeLicenseBusinessName: first.tradeLicenseBusinessName,
-      tradeLicenseNumber: first.tradeLicenseNumber || 'TRAD/THAK/2026/0192',
-      zoneId: first.zoneId,
-      zoneName: first.zoneName,
+      tradeLicenseNumber: first.tradeLicenseNumber || '',
+      zoneId: canonZone,
+      zoneName: zoneObj?.zone_name_bn || first.zoneName,
       upazilaName: first.upazila,
-      availableStock: first.stock
+      availableStock: first.availableStock ?? first.stock ?? 0
     };
   }
 
-  // Lookup in registered dealers by dealer_id or zone
+  // 4. Lookup in registered dealers by dealer_id or zone
   const registered = getRegisteredDealers();
   if (product.dealer_id) {
     const found = registered.find((d) => d.dealerId === product.dealer_id);
     if (found) {
+      const zObj = getZoneById(found.zoneId);
       return {
         dealerId: found.dealerId,
         dealerOwnerName: found.dealerOwnerName,
         tradeLicenseBusinessName: found.tradeLicenseBusinessName,
         tradeLicenseNumber: found.tradeLicenseNumber,
         zoneId: found.zoneId,
-        zoneName: found.zoneName,
+        zoneName: zObj?.zone_name_bn || found.zoneName,
         upazilaName: found.upazila,
         availableStock: product.stock ?? product.stockQuantity ?? 0
       };
     }
   }
 
-  // Match by upazila / zone if present
+  // 5. Match by upazila / zone if present
   if (product.upazila || product.zone_id) {
-    const derived = product.zone_id ? getZoneById(product.zone_id) : getZoneByUpazila(product.upazila, product.district, (product as any).division_name || (product as any).division);
+    const derived = product.zone_id
+      ? getZoneById(product.zone_id)
+      : tryResolveZoneFromAddress({ upazila: product.upazila, district: product.district, division: (product as any).division_name || (product as any).division });
     if (derived) {
-      const matchDealer = registered.find((d) => d.zoneId === derived.zone_id || d.upazila === derived.upazila_name);
+      const matchDealer = registered.find((d) => isSameZone(d.zoneId, derived.zone_id));
       if (matchDealer) {
         return {
           dealerId: matchDealer.dealerId,
           dealerOwnerName: matchDealer.dealerOwnerName,
           tradeLicenseBusinessName: matchDealer.tradeLicenseBusinessName,
           tradeLicenseNumber: matchDealer.tradeLicenseNumber,
-          zoneId: matchDealer.zoneId,
-          zoneName: matchDealer.zoneName,
-          upazilaName: matchDealer.upazila,
+          zoneId: derived.zone_id,
+          zoneName: derived.zone_name_bn,
+          upazilaName: derived.upazila_name,
           availableStock: product.stock ?? product.stockQuantity ?? 0
         };
       }
+      return {
+        dealerId: product.dealer_id || `DLR-${derived.zone_id}`,
+        dealerOwnerName: product.dealerOwnerName || product.dealer_name || 'অনুমোদিত ডিলার',
+        tradeLicenseBusinessName: product.vendorShopName || derived.zone_point_name,
+        tradeLicenseNumber: product.tradeLicenseNumber || '',
+        zoneId: derived.zone_id,
+        zoneName: derived.zone_name_bn,
+        upazilaName: derived.upazila_name,
+        availableStock: product.stock ?? product.stockQuantity ?? 0
+      };
     }
   }
 
-  // Fallback to Thakurgaon Sadar M/S Rahman Enterprise (official default from user prompt)
+  // Fallback to Thakurgaon Sadar M/S Rahman Enterprise ONLY when product lacks any zone metadata
   const defaultDealer = registered[0] || INITIAL_REGISTERED_DEALERS[0];
   return {
     dealerId: defaultDealer.dealerId,
@@ -316,90 +458,35 @@ export function getProductStockLocation(product: Partial<Product>): {
 }
 
 /**
- * Returns multi-zone dealer stocks for a product.
- * If product has dealerStocks[], returns them. Otherwise constructs the multi-zone array
- * based on user prompt rules (e.g. Thakurgaon Sadar, Saidpur, Dinajpur Sadar).
+ * Returns real dealer stock entries for a product (NO synthetic cross-zone stock fabrication).
+ * Guarantees strict Zone isolation: products only appear in zones where they truly have stock.
  */
 export function getProductMultiZoneStocks(product: Partial<Product>): DealerStockLocation[] {
   if (product.dealerStocks && product.dealerStocks.length > 0) {
-    return product.dealerStocks;
+    return product.dealerStocks.map((ds) => {
+      const canon = canonicalizeZoneId(ds.zoneId) || ds.zoneId;
+      const zObj = getZoneById(canon);
+      return {
+        ...ds,
+        zoneId: canon,
+        zoneName: zObj?.zone_name_bn || ds.zoneName
+      };
+    });
   }
 
   const primary = getProductStockLocation(product);
-  const totalStock = product.stock ?? product.stockQuantity ?? 0;
-
-  // If product has at least 15 items, demonstrate multi-zone stock distribution as requested in user brief
-  if (totalStock >= 15) {
-    const share1 = Math.round(totalStock * 0.45);
-    const share2 = Math.round(totalStock * 0.25);
-    const share3 = totalStock - share1 - share2;
-
-    const r = getRegisteredDealers();
-    const d1 = r[0] || INITIAL_REGISTERED_DEALERS[0]; // M/S Rahman Enterprise (Thakurgaon Sadar)
-    const d2 = r[1] || INITIAL_REGISTERED_DEALERS[1]; // M/S Karim Traders (Saidpur)
-    const d3 = r[2] || INITIAL_REGISTERED_DEALERS[2]; // M/S Noor Traders (Dinajpur Sadar)
-
-    return [
-      {
-        dealerId: d1.dealerId,
-        dealerOwnerName: d1.dealerOwnerName,
-        tradeLicenseBusinessName: d1.tradeLicenseBusinessName,
-        tradeLicenseNumber: d1.tradeLicenseNumber,
-        contactPhone: d1.contactPhone,
-        address: d1.address,
-        division: d1.division,
-        district: d1.district,
-        upazila: d1.upazila,
-        zoneId: d1.zoneId,
-        zoneName: d1.zoneName,
-        stock: share1,
-        availableStock: share1
-      },
-      {
-        dealerId: d2.dealerId,
-        dealerOwnerName: d2.dealerOwnerName,
-        tradeLicenseBusinessName: d2.tradeLicenseBusinessName,
-        tradeLicenseNumber: d2.tradeLicenseNumber,
-        contactPhone: d2.contactPhone,
-        address: d2.address,
-        division: d2.division,
-        district: d2.district,
-        upazila: d2.upazila,
-        zoneId: d2.zoneId,
-        zoneName: d2.zoneName,
-        stock: share2,
-        availableStock: share2
-      },
-      {
-        dealerId: d3.dealerId,
-        dealerOwnerName: d3.dealerOwnerName,
-        tradeLicenseBusinessName: d3.tradeLicenseBusinessName,
-        tradeLicenseNumber: d3.tradeLicenseNumber,
-        contactPhone: d3.contactPhone,
-        address: d3.address,
-        division: d3.division,
-        district: d3.district,
-        upazila: d3.upazila,
-        zoneId: d3.zoneId,
-        zoneName: d3.zoneName,
-        stock: share3,
-        availableStock: share3
-      }
-    ];
-  }
-
-  // Single zone stock
+  const zObj = getZoneById(primary.zoneId);
   return [
     {
       dealerId: primary.dealerId,
       dealerOwnerName: primary.dealerOwnerName,
       tradeLicenseBusinessName: primary.tradeLicenseBusinessName,
       tradeLicenseNumber: primary.tradeLicenseNumber,
-      division: 'রংপুর',
-      district: 'ঠাকুরগাঁও',
-      upazila: primary.upazilaName,
+      division: zObj?.division_name || '',
+      district: product.district || zObj?.district_name || '',
+      upazila: primary.upazilaName || zObj?.upazila_name || '',
       zoneId: primary.zoneId,
-      zoneName: primary.zoneName,
+      zoneName: zObj?.zone_name_bn || primary.zoneName,
       stock: primary.availableStock,
       availableStock: primary.availableStock
     }

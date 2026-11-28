@@ -1,12 +1,14 @@
 /**
  * Official Brand Logo Component for Apon Bazar (আপন বাজার)
  * Incorporates the official brand insignia:
- * - Green dynamic shopping cart with speed lines & eco leaf "A" icon
- * - Dual-tone "Apon Bazar" typography (Green + Orange)
- * - Optional Bengali motto: "— আপনার প্রয়োজন, আমাদের প্রতিশ্রুতি —"
+ * - Green dynamic shopping cart with speed lines & eco leaves
+ * - Dual-tone "Apon Bazar" typography (White + Orange)
+ * - Tagline: "— Shop Smart • Live Better —"
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+
+export const OFFICIAL_BRAND_LOGO_PATH = '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png';
 
 export interface BrandLogoProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
@@ -22,11 +24,11 @@ export interface BrandLogoProps {
 }
 
 const sizeMap = {
-  xs: { imgSize: 'h-6 w-6', fullImgSize: 'h-7', textTitle: 'text-xs', taglineText: 'text-[8px]' },
-  sm: { imgSize: 'h-8 w-8', fullImgSize: 'h-9', textTitle: 'text-sm sm:text-base', taglineText: 'text-[9px]' },
-  md: { imgSize: 'h-10 w-10 sm:h-11 sm:w-11', fullImgSize: 'h-11 sm:h-12', textTitle: 'text-base sm:text-lg', taglineText: 'text-[10px] sm:text-[11px]' },
-  lg: { imgSize: 'h-14 w-14 sm:h-16 sm:w-16', fullImgSize: 'h-16 sm:h-20', textTitle: 'text-xl sm:text-2xl', taglineText: 'text-xs sm:text-sm' },
-  xl: { imgSize: 'h-20 w-20 sm:h-24 sm:w-24', fullImgSize: 'h-24 sm:h-28', textTitle: 'text-2xl sm:text-3xl', taglineText: 'text-sm sm:text-base' },
+  xs: { imgSize: 'h-6 w-auto max-w-[72px]', fullImgSize: 'h-7', textTitle: 'text-xs', taglineText: 'text-[8px]' },
+  sm: { imgSize: 'h-8 w-auto max-w-[96px]', fullImgSize: 'h-9', textTitle: 'text-sm sm:text-base', taglineText: 'text-[9px]' },
+  md: { imgSize: 'h-8 sm:h-11 w-auto max-w-[120px]', fullImgSize: 'h-11 sm:h-12', textTitle: 'text-base sm:text-lg', taglineText: 'text-[10px] sm:text-[11px]' },
+  lg: { imgSize: 'h-12 sm:h-16 w-auto max-w-[168px]', fullImgSize: 'h-16 sm:h-20', textTitle: 'text-xl sm:text-2xl', taglineText: 'text-xs sm:text-sm' },
+  xl: { imgSize: 'h-16 sm:h-20 w-auto max-w-[220px]', fullImgSize: 'h-24 sm:h-28', textTitle: 'text-2xl sm:text-3xl', taglineText: 'text-sm sm:text-base' },
 };
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({
@@ -43,9 +45,17 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 }) => {
   const [imgError, setImgError] = useState(false);
   const dimensions = sizeMap[size] || sizeMap.md;
-  const resolvedLogoSrc = (logoSrc || '').trim() || '/apon-bazar-logo.png';
+  const rawLogoSrc = (logoSrc || '').trim();
+  const resolvedLogoSrc =
+    !rawLogoSrc || rawLogoSrc === '/apon-bazar-logo.png' || rawLogoSrc === '/logo.png'
+      ? OFFICIAL_BRAND_LOGO_PATH
+      : rawLogoSrc;
   const resolvedTitle = (brandTitle || '').trim() || 'APON BAZAR';
   const resolvedTitleBn = (brandTitleBn || '').trim() || 'আপন বাজার';
+
+  useEffect(() => {
+    setImgError(false);
+  }, [resolvedLogoSrc]);
 
   // Render official full image if text & logo are combined
   if (!iconOnly && showTagline) {
@@ -59,7 +69,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
           src={resolvedLogoSrc}
           alt={alt}
           referrerPolicy="no-referrer"
-          className={`${dimensions.fullImgSize} w-auto object-contain rounded-lg`}
+          className={`${dimensions.fullImgSize} w-auto object-contain rounded-lg shadow-2xs border border-emerald-800/20`}
           onError={() => setImgError(true)}
         />
       </div>
@@ -72,21 +82,21 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       className={`inline-flex items-center gap-2 select-none ${onClick ? 'cursor-pointer hover:opacity-95 transition-opacity' : ''} ${className}`}
       title={`${resolvedTitle} (${resolvedTitleBn})`}
     >
-      {/* Visual Icon / Cart + Leaf Symbol */}
-      <div className={`relative shrink-0 flex items-center justify-center ${dimensions.imgSize}`}>
+      {/* Official Brand Logo */}
+      <div className={`relative shrink-0 flex items-center justify-center overflow-hidden rounded-lg border border-emerald-800/20 shadow-2xs ${dimensions.imgSize}`}>
         {!imgError ? (
           <img
             src={resolvedLogoSrc}
             alt={alt}
             referrerPolicy="no-referrer"
-            className="w-full h-full object-contain drop-shadow-2xs"
+            className="h-full w-auto object-contain"
             onError={() => setImgError(true)}
           />
         ) : (
           /* High-Fidelity SVG Fallback Vector matching brand */
           <svg
             viewBox="0 0 100 100"
-            className="w-full h-full"
+            className="w-8 h-8"
             fill="none"
             xmlns="http://www.w3.org/2000/svg"
           >

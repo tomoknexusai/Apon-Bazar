@@ -103,6 +103,17 @@ export const Header: React.FC = () => {
     setShowApplicationModal(true);
   };
 
+  useEffect(() => {
+    const handleOpenRoleApplicationEvent = (event: Event) => {
+      const customEvent = event as CustomEvent<{ role?: ApplicationRoleType | 'tracker' }>;
+      handleOpenApplication(customEvent.detail?.role || 'delivery_rider');
+    };
+    window.addEventListener('open-role-application', handleOpenRoleApplicationEvent);
+    return () => {
+      window.removeEventListener('open-role-application', handleOpenRoleApplicationEvent);
+    };
+  }, []);
+
   // Dropdown & Search States
   const [isCustomerMenuOpen, setIsCustomerMenuOpen] = useState(false);
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
@@ -255,6 +266,18 @@ export const Header: React.FC = () => {
   };
 
   const handleHomeClick = () => {
+    const highestRole = currentUser
+      ? resolveUserHighestRole(currentUser.roles, currentUser.primaryRole, currentUser.id)
+      : 'customer';
+    if (highestRole === 'managing_director') {
+      setActiveRole('managing_director');
+      if (typeof window !== 'undefined') {
+        window.history.pushState({}, '', getDashboardPathForRole('managing_director'));
+        window.dispatchEvent(new Event('popstate'));
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setActiveRole('customer');
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', '/');
@@ -314,12 +337,12 @@ export const Header: React.FC = () => {
                       ({companyBn || t('companyName')})
                     </span>
                     {isPilotMode ? (
-                      <span className="text-[9px] sm:text-[10px] font-extrabold px-1.5 sm:px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700 flex items-center gap-1 shadow-2xs">
-                        <Sparkles className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400 animate-pulse" />
+                      <span className="text-[9px] sm:text-[10px] font-extrabold px-1.5 sm:px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700 flex items-center gap-1 shadow-2xs whitespace-nowrap shrink-0">
+                        <Sparkles className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400" />
                         <span>পাইলট: {pilotArea.upazilaBn}</span>
                       </span>
                     ) : (
-                      <span className="text-[9px] sm:text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      <span className="text-[9px] sm:text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap shrink-0">
                         আপন এক্সপ্রেস
                       </span>
                     )}
@@ -440,14 +463,17 @@ export const Header: React.FC = () => {
                     id="desktop-account-menu-button"
                   >
                     <div className="relative">
-                      <img
-                        src={
-                          currentUser.profilePhotoUrl ||
-                          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=250'
-                        }
-                        alt={currentUser.fullName}
-                        className="w-5 h-5 sm:w-6 sm:h-6 rounded-full object-cover border border-emerald-500"
-                      />
+                      {currentUser.profilePhotoUrl ? (
+                        <img
+                          src={currentUser.profilePhotoUrl}
+                          alt={currentUser.fullName}
+                          className="w-5 h-5 sm:w-6 sm:h-6 rounded-full object-cover border border-emerald-500"
+                        />
+                      ) : (
+                        <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center border border-emerald-500">
+                          {(currentUser.fullName || 'A').trim().charAt(0).toUpperCase()}
+                        </div>
+                      )}
                       <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 bg-emerald-500 rounded-full border border-white dark:border-neutral-900" />
                     </div>
                     <span className="max-w-[85px] sm:max-w-[110px] truncate font-extrabold">
@@ -525,7 +551,7 @@ export const Header: React.FC = () => {
               >
                 <ShoppingBag className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 {totalCartCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 bg-rose-600 text-white font-black text-[8px] min-w-[14px] h-3.5 px-0.5 rounded-full flex items-center justify-center border border-white dark:border-neutral-900 animate-pulse">
+                  <span className="absolute -top-0.5 -right-0.5 bg-rose-600 text-white font-black text-[8px] tabular-nums min-w-[14px] h-3.5 px-0.5 rounded-full flex items-center justify-center border border-white dark:border-neutral-900">
                     {totalCartCount}
                   </span>
                 )}
@@ -581,14 +607,17 @@ export const Header: React.FC = () => {
                 {/* User Profile Card */}
                 <div className="p-3 bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-neutral-800 dark:to-neutral-800/80 rounded-xl border border-emerald-100 dark:border-neutral-700/80">
                   <div className="flex items-center gap-3">
-                    <img
-                      src={
-                        currentUser.profilePhotoUrl ||
-                        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=250'
-                      }
-                      alt={currentUser.fullName}
-                      className="w-10 h-10 rounded-xl object-cover border-2 border-emerald-500 shadow-2xs shrink-0"
-                    />
+                    {currentUser.profilePhotoUrl ? (
+                      <img
+                        src={currentUser.profilePhotoUrl}
+                        alt={currentUser.fullName}
+                        className="w-10 h-10 rounded-xl object-cover border-2 border-emerald-500 shadow-2xs shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white font-black text-base flex items-center justify-center border-2 border-emerald-500 shadow-2xs shrink-0">
+                        {(currentUser.fullName || 'A').trim().charAt(0).toUpperCase()}
+                      </div>
+                    )}
                     <div className="flex-1 min-w-0">
                       <h4 className="font-black text-xs text-neutral-900 dark:text-white truncate">
                         {currentUser.fullName}
@@ -597,10 +626,10 @@ export const Header: React.FC = () => {
                         {currentUser.mobileNumber || currentUser.email}
                       </p>
                       <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                        <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white font-extrabold text-[9px] uppercase tracking-wider">
+                        <span className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white font-extrabold text-[9px] uppercase tracking-wider">
                           {(() => {
                             const topRole = resolveUserHighestRole(currentUser.roles, currentUser.primaryRole, currentUser.id);
-                            return (roleLabels[topRole]?.[language] || topRole || 'Customer').toUpperCase();
+                            return getRoleVisibleName(topRole, language).toUpperCase();
                           })()}
                         </span>
                         <span className="text-[9px] text-neutral-500 font-mono">
@@ -662,7 +691,7 @@ export const Header: React.FC = () => {
                       <span>{language === 'bn' ? 'পছন্দের তালিকা (Wishlist)' : 'My Wishlist'}</span>
                     </div>
                     {totalWishlistCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 text-[10px] font-black">
+                      <span className="px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 text-[10px] font-black tabular-nums">
                         {totalWishlistCount}
                       </span>
                     )}
@@ -1021,7 +1050,7 @@ export const Header: React.FC = () => {
                 <ShoppingBag className="w-5 h-5 stroke-[2.4]" />
               </div>
               {totalCartCount > 0 && (
-                <span className="absolute -top-1.5 -right-2 bg-rose-600 text-white font-black text-[10px] min-w-[18px] h-4.5 px-1 rounded-full flex items-center justify-center border-2 border-white dark:border-neutral-900 shadow-sm animate-pulse">
+                <span className="absolute -top-1.5 -right-2 bg-rose-600 text-white font-black text-[10px] tabular-nums min-w-[18px] h-4.5 px-1 rounded-full flex items-center justify-center border-2 border-white dark:border-neutral-900 shadow-sm">
                   {totalCartCount}
                 </span>
               )}
@@ -1061,14 +1090,17 @@ export const Header: React.FC = () => {
                 aria-expanded={isCustomerMenuOpen}
                 aria-haspopup="true"
               >
-                <img
-                  src={
-                    currentUser.profilePhotoUrl ||
-                    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=250'
-                  }
-                  alt={currentUser.fullName}
-                  className="w-5 h-5 mb-1 rounded-full object-cover border border-emerald-500"
-                />
+                {currentUser.profilePhotoUrl ? (
+                  <img
+                    src={currentUser.profilePhotoUrl}
+                    alt={currentUser.fullName}
+                    className="w-5 h-5 mb-1 rounded-full object-cover border border-emerald-500"
+                  />
+                ) : (
+                  <div className="w-5 h-5 mb-1 rounded-full bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center border border-emerald-500">
+                    {(currentUser.fullName || 'A').trim().charAt(0).toUpperCase()}
+                  </div>
+                )}
                 <span className="text-[11px] font-black leading-none truncate max-w-full">
                   {currentUser.fullName.split(' ')[0] || (language === 'bn' ? 'প্রোফাইল' : 'Account')}
                 </span>

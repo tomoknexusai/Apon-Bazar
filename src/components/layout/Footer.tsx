@@ -248,7 +248,7 @@ export const Footer: React.FC = () => {
                 </button>
               </li>
               <li>
-                <button type="button" onClick={() => setActiveRole('network_member')} className="hover:text-emerald-600 transition-colors">
+                <button type="button" onClick={() => setActiveRole('networker')} className="hover:text-emerald-600 transition-colors cursor-pointer">
                   বাইনারি নেটওয়ার্ক ট্রি (Network Tree)
                 </button>
               </li>
@@ -340,7 +340,7 @@ export const Footer: React.FC = () => {
               <X className="w-5 h-5" />
             </button>
             <h3 className="font-bold text-base text-white mb-3 flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              <Info className="w-4 h-4 text-emerald-500 shrink-0" />
               {modalTitle}
             </h3>
             <div className="mt-2">

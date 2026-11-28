@@ -10,6 +10,7 @@ import { formatPV } from '../../lib/ecommerce-data';
 import { calculateProductPricing } from '../../lib/pricing';
 import { getProductStockLocation } from '../../services/DealerInventoryService';
 import { Product } from '../../types';
+import { normalizeUserRole, getRoleVisibleName } from '../../lib/rbac';
 import { ProductEntryModal } from './ProductEntryModal';
 import { ProductDetailsModal } from './ProductDetailsModal';
 import { CategoryMasterManager } from './CategoryMasterManager';
@@ -49,10 +50,13 @@ export const MasterProductManagement: React.FC<MasterProductManagementProps> = (
   const { currentUser } = useAuth();
   const { categories, brands, products, deleteProduct } = useECommerce();
 
-  const userRole = currentUser?.primaryRole || currentUser?.roles?.[0] || 'customer';
-  const isAdmin = userRole === 'admin' || userRole === 'super_admin';
-  const isOpsPartner = userRole === 'operations_partner';
-  const isDealer = userRole === 'dealer' || userRole === 'vendor';
+  const userRole = normalizeUserRole(currentUser?.primaryRole || currentUser?.roles?.[0]);
+  const isAdmin =
+    userRole === 'super_admin' ||
+    userRole === 'divisional_admin' ||
+    userRole === 'district_admin';
+  const isOpsPartner = userRole === 'upazila_admin';
+  const isDealer = userRole === 'seller';
 
   // Permission Check for Product Listing:
   // Approved Dealers, Operations Partners, and Admin can add products
@@ -129,7 +133,7 @@ export const MasterProductManagement: React.FC<MasterProductManagementProps> = (
   const filteredProducts = products.filter((product) => {
     // Visibility: In Catalog, non-admins only see Approved products unless it's their own pending product
     const isApproved = product.isApproved || product.approvalStatus === 'Approved';
-    const isOwnProduct = product.vendorId === currentUser.id;
+    const isOwnProduct = Boolean(currentUser?.id && product.vendorId === currentUser.id);
     if (!isAdmin && !isOpsPartner && !isApproved && !isOwnProduct) {
       return false;
     }
@@ -283,7 +287,9 @@ export const MasterProductManagement: React.FC<MasterProductManagementProps> = (
               <ShieldCheck className="w-4 h-4" />
               <span>পণ্য রিভিউ ও অনুমোদন ({pendingCount})</span>
               {pendingCount > 0 && (
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-400 text-neutral-950 font-black text-[10px] tabular-nums">
+                  {pendingCount}
+                </span>
               )}
             </button>
           )}
@@ -293,7 +299,7 @@ export const MasterProductManagement: React.FC<MasterProductManagementProps> = (
         {/* Quick Permission Status Badge */}
         <div className="bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3 py-1.5 rounded-xl text-[11px] text-neutral-600 dark:text-neutral-300 flex items-center gap-1.5">
           <Building2 className="w-3.5 h-3.5 text-emerald-600" />
-          <span>রোল: <strong className="uppercase">{userRole}</strong></span>
+          <span>রোল: <strong>{getRoleVisibleName(userRole)}</strong></span>
         </div>
       </div>
 
@@ -482,7 +488,7 @@ export const MasterProductManagement: React.FC<MasterProductManagementProps> = (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {sortedProducts.map((product) => {
                 const isApproved = product.isApproved || product.approvalStatus === 'Approved';
-                const isOwnProduct = product.vendorId === currentUser.id;
+                const isOwnProduct = Boolean(currentUser?.id && product.vendorId === currentUser.id);
 
                 return (
                   <div
@@ -493,15 +499,21 @@ export const MasterProductManagement: React.FC<MasterProductManagementProps> = (
                       
                       {/* Image Frame */}
                       <div className="relative aspect-square rounded-2xl overflow-hidden border border-neutral-100 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-800">
-                        <img
-                          src={product.images[0] || 'https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800'}
-                          alt={product.titleBn || product.title}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-all duration-300"
-                        />
+                        {product.images && product.images[0] ? (
+                          <img
+                            src={product.images[0]}
+                            alt={product.titleBn || product.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-all duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center text-neutral-400">
+                            <Package className="w-10 h-10 opacity-40" />
+                          </div>
+                        )}
 
                         {/* PV Badge */}
                         {product.pvValue !== undefined && product.pvValue > 0 && (
-                          <div className="absolute top-2 left-2 bg-amber-500 text-neutral-950 font-black text-[10px] px-2.5 py-1 rounded-full shadow flex items-center gap-1">
+                          <div className="absolute top-2 left-2 bg-amber-500 text-neutral-950 font-black text-[10px] px-2.5 py-1 rounded-md shadow flex items-center gap-1 tabular-nums">
                             <Award className="w-3 h-3" />
                             <span>{formatPV(product.pvValue)} PV</span>
                           </div>
@@ -509,7 +521,7 @@ export const MasterProductManagement: React.FC<MasterProductManagementProps> = (
 
                         {/* Approval Status Badge */}
                         {!isApproved && (
-                          <div className="absolute top-2 right-2 bg-amber-500 text-neutral-950 font-black text-[10px] px-2 py-0.5 rounded-full shadow">
+                          <div className="absolute top-2 right-2 bg-amber-500 text-neutral-950 font-black text-[10px] px-2 py-0.5 rounded-md shadow">
                             Pending Approval
                           </div>
                         )}

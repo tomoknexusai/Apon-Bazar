@@ -8,15 +8,36 @@ export const FIXED_FOUNDER_ID = 'AANO-FOUNDER-001';
 
 export type Language = 'bn' | 'en';
 
-export type FinalRole =
-  | 'customer_networker'
-  | 'operations_officer'
-  | 'vendor_dealer_shop'
-  | 'rider'
-  | 'admin'
+export type ApprovedRole =
+  | 'managing_director'
   | 'super_admin'
+  | 'divisional_admin'
+  | 'district_admin'
+  | 'upazila_admin'
+  | 'hr_officer'
   | 'account_officer'
-  | 'hr';
+  | 'customer_care'
+  | 'delivery_rider'
+  | 'seller'
+  | 'customer'
+  | 'networker';
+
+export const APPROVED_ROLES: ApprovedRole[] = [
+  'super_admin',
+  'managing_director',
+  'divisional_admin',
+  'district_admin',
+  'upazila_admin',
+  'hr_officer',
+  'account_officer',
+  'customer_care',
+  'delivery_rider',
+  'seller',
+  'customer',
+  'networker'
+];
+
+export type FinalRole = ApprovedRole;
 
 export type BusinessType = 'Vendor' | 'Dealer' | 'Shop';
 
@@ -29,36 +50,11 @@ export interface FinalRoleInfo {
 }
 
 export const FINAL_ROLE_DEFINITIONS: Record<FinalRole, FinalRoleInfo> = {
-  customer_networker: {
-    code: 'customer_networker',
-    nameBn: 'কাস্টমার ও নেটওয়ার্কার',
-    nameEn: 'Customer & Networker',
-    prefix: 'AponCN-'
-  },
-  operations_officer: {
-    code: 'operations_officer',
-    nameBn: 'অপারেশন অফিসার',
-    nameEn: 'Operation Officer',
-    prefix: 'AponOO-'
-  },
-  vendor_dealer_shop: {
-    code: 'vendor_dealer_shop',
-    nameBn: 'ভেন্ডর / ডিলার / শপ',
-    nameEn: 'Vendor / Dealer / Shop',
-    prefix: 'AponVDS-',
-    defaultBusinessType: 'Dealer'
-  },
-  rider: {
-    code: 'rider',
-    nameBn: 'রাইডার',
-    nameEn: 'Rider',
-    prefix: 'AponR-'
-  },
-  admin: {
-    code: 'admin',
-    nameBn: 'এডমিন',
-    nameEn: 'Admin',
-    prefix: 'AponA-'
+  managing_director: {
+    code: 'managing_director',
+    nameBn: 'ম্যানেজিং ডিরেক্টর (MD)',
+    nameEn: 'Managing Director',
+    prefix: 'AponMD-'
   },
   super_admin: {
     code: 'super_admin',
@@ -66,40 +62,70 @@ export const FINAL_ROLE_DEFINITIONS: Record<FinalRole, FinalRoleInfo> = {
     nameEn: 'Super Admin',
     prefix: 'AponSA-'
   },
+  divisional_admin: {
+    code: 'divisional_admin',
+    nameBn: 'বিভাগীয় এডমিন',
+    nameEn: 'Divisional Admin',
+    prefix: 'AponDA-'
+  },
+  district_admin: {
+    code: 'district_admin',
+    nameBn: 'জেলা এডমিন',
+    nameEn: 'District Admin',
+    prefix: 'AponDTA-'
+  },
+  upazila_admin: {
+    code: 'upazila_admin',
+    nameBn: 'উপজেলা এডমিন / অপারেশনাল অফিসার',
+    nameEn: 'Upazila Admin / Operational Officer',
+    prefix: 'AponOO-'
+  },
+  hr_officer: {
+    code: 'hr_officer',
+    nameBn: 'এইচআর অফিসার',
+    nameEn: 'HR Officer',
+    prefix: 'AponHR-'
+  },
   account_officer: {
     code: 'account_officer',
-    nameBn: 'একাউন্ট অফিসার',
+    nameBn: 'অ্যাকাউন্ট অফিসার',
     nameEn: 'Account Officer',
     prefix: 'AponAO-'
   },
-  hr: {
-    code: 'hr',
-    nameBn: 'এইচআর',
-    nameEn: 'HR',
-    prefix: 'AponHR-'
+  customer_care: {
+    code: 'customer_care',
+    nameBn: 'কাস্টমার কেয়ার অফিসার',
+    nameEn: 'Customer Care Officer',
+    prefix: 'AponCC-'
+  },
+  delivery_rider: {
+    code: 'delivery_rider',
+    nameBn: 'ডেলিভারি রাইডার',
+    nameEn: 'Delivery Rider',
+    prefix: 'AponR-'
+  },
+  seller: {
+    code: 'seller',
+    nameBn: 'সেলার',
+    nameEn: 'Seller',
+    prefix: 'AponVDS-',
+    defaultBusinessType: 'Dealer'
+  },
+  customer: {
+    code: 'customer',
+    nameBn: 'কাস্টমার',
+    nameEn: 'Customer',
+    prefix: 'AponCN-'
+  },
+  networker: {
+    code: 'networker',
+    nameBn: 'নেটওয়ার্কার',
+    nameEn: 'Networker',
+    prefix: 'AponNW-'
   }
 };
 
-export type UserRole =
-  | 'customer_networker'
-  | 'operations_officer'
-  | 'vendor_dealer_shop'
-  | 'rider'
-  | 'admin'
-  | 'super_admin'
-  | 'account_officer'
-  | 'hr'
-  | 'founder'
-  | 'district_admin'
-  | 'finance'
-  | 'finance_officer'
-  | 'customer'
-  | 'network_member'
-  | 'vendor'
-  | 'dealer'
-  | 'operations_partner'
-  | 'delivery_rider'
-  | 'delivery_man';
+export type UserRole = ApprovedRole;
 
 export type FinancialDateFilter =
   | 'today'
@@ -111,13 +137,17 @@ export type FinancialDateFilter =
   | 'custom';
 
 export type FinancialAccessLevel =
-  | 'founder_full'
+  | 'managing_director_executive'
   | 'super_admin_full'
-  | 'finance_officer_full'
+  | 'account_officer_full'
+  | 'divisional_admin_scoped'
   | 'district_admin_scoped'
-  | 'operations_officer_scoped'
-  | 'delivery_man_scoped'
-  | 'seller_dealer_scoped'
+  | 'upazila_admin_scoped'
+  | 'hr_officer_scoped'
+  | 'customer_care_readonly'
+  | 'delivery_rider_scoped'
+  | 'seller_scoped'
+  | 'networker_scoped'
   | 'customer_scoped';
 
 export type AccountStatus = 'active' | 'pending' | 'suspended' | 'banned';
@@ -161,7 +191,7 @@ export interface MarketItem {
   status: 'Active' | 'Inactive';
   latitude?: number;
   longitude?: number;
-  addedByRole: 'admin' | 'operations_partner' | 'super_admin';
+  addedByRole: 'super_admin' | 'divisional_admin' | 'district_admin' | 'upazila_admin';
   addedByUserId?: string;
   addedByUserName?: string;
   createdAt: string;
@@ -186,7 +216,7 @@ export interface ServiceAddress {
   id: string;
   userId: string;
   title: string;
-  userType?: 'customer' | 'vendor' | 'operations_partner' | 'delivery_rider' | 'admin';
+  userType?: ApprovedRole | string;
   division: string;
   district: string;
   upazila: string;
@@ -217,6 +247,11 @@ export interface ServiceAddress {
   longitude?: number;
   isPaurashava?: boolean;
   distanceKm?: number;
+  divisionId?: string;
+  districtId?: string;
+  upazilaId?: string;
+  zoneId?: string;
+  zoneName?: string;
   isMandatoryServiceAddress: boolean;
   createdAt: string;
   updatedAt: string;
@@ -266,8 +301,12 @@ export interface UserProfile {
   tradeLicenseBusinessName?: string;
   tradeLicenseNumber?: string;
   dealerOwnerName?: string;
+  divisionId?: string;
+  districtId?: string;
+  upazilaId?: string;
   zoneId?: string;
   zoneName?: string;
+  territoryAssignment?: TerritoryAssignment | null;
   vehicleType?: string;
   vehicleRegNumber?: string;
   motorcycleModel?: string;
@@ -336,9 +375,9 @@ export interface DeliveryRiderProfile {
 }
 
 // =========================================================================
-// AANO BAZAR APPLICATION ROLE SYSTEM (Admin, Operational Officer, Delivery Man)
+// APON BAZAR APPLICATION ROLE SYSTEM (District Admin, Upazila Admin / Operational Officer, Delivery Rider)
 // =========================================================================
-export type ApplicationRoleType = 'admin' | 'operational_officer' | 'delivery_man';
+export type ApplicationRoleType = 'divisional_admin' | 'district_admin' | 'upazila_admin' | 'delivery_rider';
 export type ApplicationStatus = 'pending' | 'under_review' | 'approved' | 'rejected' | 'suspended' | 'cancelled' | 'Pending' | 'Under Review' | 'Approved' | 'Rejected' | 'Cancelled';
 
 export interface ApplicationAttachment {
@@ -370,7 +409,7 @@ export interface RoleApplication {
   applicationId?: string; // Standard Application ID e.g. APP-000001
   trackingNumber: string;
   roleType: ApplicationRoleType;
-  appliedPosition?: 'Admin' | 'Operations Officer' | 'Product Delivery Man';
+  appliedPosition?: 'Divisional Admin' | 'District Admin' | 'Upazila Admin / Operational Officer' | 'Delivery Rider' | string;
   fullName: string;
   applicantName?: string;
   mobileNumber: string;
@@ -382,8 +421,8 @@ export interface RoleApplication {
   // Area Hierarchy Assignment
   division: string;
   district: string;
-  upazila?: string; // Required for operational_officer and delivery_man
-  unionName?: string; // Optional/Required for delivery_man service area
+  upazila?: string; // Required for upazila_admin and delivery_rider
+  unionName?: string; // Optional/Required for delivery_rider service area
   villagePara?: string;
   serviceAreaName?: string;
   address?: string;
@@ -492,6 +531,10 @@ export interface DeliveryManAreaStat {
 export interface AppNotification {
   id: string;
   userId: string;
+  targetRole?: UserRole | string;
+  targetZoneId?: string;
+  orderId?: string;
+  category?: 'order_routing' | 'out_of_zone_request' | 'rider_shortage' | 'delivery_charge_consent' | 'rider_assignment' | 'system';
   title: string;
   message: string;
   read?: boolean;
@@ -966,6 +1009,43 @@ export interface DeliveryAuditLog {
   reason?: string;
 }
 
+export type DeliveryPricingCategory = 'WITHIN_ZONE' | 'OUT_OF_ZONE';
+
+export interface WithinZonePolicyConfig {
+  enabled: boolean;
+  localRegularEnabled: boolean;
+  localHeavyEnabled: boolean;
+  baseCharge?: number;
+}
+
+export interface OutOfZonePolicyConfig {
+  enabled: boolean;
+  courierEnabled: boolean;
+  roadCargoEnabled: boolean;
+  customQuoteEnabled: boolean;
+  baseCharge?: number;
+}
+
+export interface SpecialEmergencyChargeConfig {
+  enabled: boolean;
+  amount: number;
+  label: string;
+  labelBn?: string;
+}
+
+export interface ZoneAdminRateOverride {
+  zoneId: string;
+  zoneName?: string;
+  withinZoneEnabled: boolean;
+  outOfZoneEnabled: boolean;
+  withinZoneBaseRate?: number;
+  outOfZoneBaseRate?: number;
+  specialChargeEnabled?: boolean;
+  specialChargeAmount?: number;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
 export interface SuperAdminDeliveryConfig {
   id: string;
   version: number;
@@ -973,6 +1053,10 @@ export interface SuperAdminDeliveryConfig {
   updatedBy: string;
   status: 'active' | 'inactive';
   emergencyNotice?: string;
+  withinZonePolicy?: WithinZonePolicyConfig;
+  outOfZonePolicy?: OutOfZonePolicyConfig;
+  specialEmergencyCharge?: SpecialEmergencyChargeConfig;
+  zoneConfigs?: Record<string, ZoneAdminRateOverride>;
   zones: {
     inside_dhaka: DeliveryZoneConfig;
     suburban_dhaka: DeliveryZoneConfig;
@@ -999,6 +1083,13 @@ export interface OrderDeliverySnapshot {
   deliveryZone: DeliveryZoneType;
   deliveryZoneName: string;
   zoneNameBn?: string;
+  deliveryCategory?: DeliveryPricingCategory;
+  originZoneId?: string;
+  originZoneName?: string;
+  originFullAddress?: string;
+  destinationZoneId?: string;
+  destinationZoneName?: string;
+  destinationFullAddress?: string;
   district: string;
   upazila: string;
   paurashavaOrUnion: string;
@@ -1016,6 +1107,8 @@ export interface OrderDeliverySnapshot {
   weightSurcharge: number;
   paurashavaSurcharge?: number;
   handlingCharge?: number;
+  specialCharge?: number;
+  isCustomQuote?: boolean;
   finalDeliveryCharge: number;
   rateBreakdown: string;
   calculatedAt: string;
@@ -1030,6 +1123,8 @@ export interface OrderDeliverySnapshot {
     address: string;
     district: string;
     upazila: string;
+    zoneId?: string;
+    zoneName?: string;
     latitude: number;
     longitude: number;
   };
@@ -1037,6 +1132,8 @@ export interface OrderDeliverySnapshot {
     address: string;
     district: string;
     upazila: string;
+    zoneId?: string;
+    zoneName?: string;
     isPaurashava: boolean;
     latitude?: number;
     longitude?: number;
@@ -1296,6 +1393,76 @@ export interface ChannelCustomerProfile {
   orderHistoryIds?: string[];
 }
 
+export type OutOfZoneRequestStatus =
+  | 'none'
+  | 'pending_officer_approval'
+  | 'approved_pending_customer_consent'
+  | 'customer_consented'
+  | 'customer_declined'
+  | 'rejected_by_officer'
+  | 'pending_no_rider';
+
+export interface OutOfZoneDeliveryRequest {
+  id: string;
+  orderId: string;
+  status: OutOfZoneRequestStatus;
+  customerZoneId: string;
+  customerZoneName: string;
+  dealerZoneId: string;
+  dealerZoneName: string;
+  sameZoneUnavailableReason: string;
+  candidateRiderId?: string;
+  candidateRiderName?: string;
+  candidateRiderPhone?: string;
+  candidateRiderVehicle?: string;
+  candidateRiderZoneId?: string;
+  candidateRiderZoneName?: string;
+  candidateRiderDistanceKm?: number;
+  standardWithinZoneCharge: number;
+  outOfZoneCharge: number;
+  additionalChargeAmount: number;
+  pricingCategory: DeliveryPricingCategory;
+  rateBreakdown?: string;
+  officerDecisionBy?: string;
+  officerDecisionById?: string;
+  officerDecisionAt?: string;
+  officerNotes?: string;
+  customerConsentStatus?: 'pending' | 'approved' | 'declined';
+  customerConsentAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssignmentLock {
+  lockedRiderId?: string;
+  lockedAt?: string;
+  lockedBy?: string;
+  version: number;
+}
+
+export interface ZoneRoutingAuditEntry {
+  id: string;
+  timestamp: string;
+  action:
+    | 'SAME_ZONE_AUTO_ASSIGNED'
+    | 'OUT_OF_ZONE_REQUEST_CREATED'
+    | 'OUT_OF_ZONE_OFFICER_APPROVED'
+    | 'OUT_OF_ZONE_OFFICER_REJECTED'
+    | 'CUSTOMER_CONSENT_APPROVED'
+    | 'CUSTOMER_CONSENT_DECLINED'
+    | 'RIDER_UNAVAILABLE_PENDING'
+    | 'RIDER_LOCK_CONFLICT'
+    | 'RIDER_REASSIGNED';
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  zoneId?: string;
+  riderId?: string;
+  previousStatus?: string;
+  newStatus?: string;
+  details: string;
+}
+
 export interface InvoiceData {
   invoiceNumber: string;
   orderId: string;
@@ -1329,6 +1496,8 @@ export interface InvoiceData {
   operationOffice?: OperationOfficeSummary;
   reassignmentHistory?: ReassignmentHistoryItem[];
   riderAcceptanceStatus?: 'pending' | 'accepted' | 'rejected' | 'timeout';
+  deliveryCategory?: DeliveryPricingCategory;
+  outOfZoneDeliveryRequest?: OutOfZoneDeliveryRequest;
 }
 
 export interface Order {
@@ -1391,6 +1560,10 @@ export interface Order {
   specialNotes?: string;
   deliverySnapshot?: OrderDeliverySnapshot;
   zoneSnapshot?: OrderZoneSnapshot;
+  deliveryCategory?: DeliveryPricingCategory;
+  outOfZoneDeliveryRequest?: OutOfZoneDeliveryRequest;
+  assignmentLock?: AssignmentLock;
+  routingAuditLogs?: ZoneRoutingAuditEntry[];
   createdAt: string;
   updatedAt: string;
 }
@@ -1702,7 +1875,7 @@ export interface FinanceSettlementRecord {
   notes?: string;
 }
 
-export type PayoutBeneficiaryRole = 'vendor' | 'dealer' | 'delivery_rider' | 'operations_partner' | 'network_member';
+export type PayoutBeneficiaryRole = 'seller' | 'delivery_rider' | 'upazila_admin' | 'networker';
 
 export type PayoutStatus = 'pending' | 'approved' | 'disbursed' | 'rejected' | 'on_hold';
 
@@ -1996,3 +2169,240 @@ export interface FinanceNotification {
   priority: 'high' | 'medium' | 'low';
 }
 
+// ==========================================
+// 7-Department & 8-Dashboard Governance Types
+// ==========================================
+
+export type DepartmentCode =
+  | 'admin_marketing'
+  | 'customer_network'
+  | 'seller'
+  | 'delivery_rider'
+  | 'accounts_finance'
+  | 'hr'
+  | 'customer_care';
+
+export type StructureDashboardKey =
+  | 'managing_director_dashboard'
+  | 'super_admin_dashboard'
+  | 'divisional_admin_dashboard'
+  | 'district_admin_dashboard'
+  | 'upazila_admin_dashboard'
+  | 'hr_dashboard'
+  | 'accounting_dashboard'
+  | 'customer_care_dashboard';
+
+export type OperationalPortalKey =
+  | 'seller_dashboard'
+  | 'delivery_rider_dashboard'
+  | 'customer_dashboard'
+  | 'networker_dashboard';
+
+export type DashboardKey = StructureDashboardKey | OperationalPortalKey;
+
+export type PermissionAction = 'VIEW' | 'MANAGE' | 'APPROVE';
+
+export type GovernanceResourceKey =
+  | 'department_overview'
+  | 'executive_reports'
+  | 'executive_approvals'
+  | 'user_identity_management'
+  | 'role_permission_matrix'
+  | 'system_security_settings'
+  | 'territory_management'
+  | 'marketing_campaigns'
+  | 'customer_network_ops'
+  | 'seller_dealer_ops'
+  | 'delivery_rider_ops'
+  | 'finance_company_ledger'
+  | 'finance_settlements_withdrawals'
+  | 'finance_regional_summary'
+  | 'hr_employees_attendance'
+  | 'hr_payroll_management'
+  | 'customer_care_tickets'
+  | 'customer_care_disputes_refunds'
+  | 'audit_logs';
+
+export interface ResourcePermissionFlags {
+  view: boolean;
+  manage: boolean;
+  approve: boolean;
+}
+
+export interface DepartmentDefinition {
+  code: DepartmentCode;
+  order: number;
+  nameEn: string;
+  nameBn: string;
+  descriptionEn: string;
+  descriptionBn: string;
+  defaultRoles: ApprovedRole[];
+  primaryDashboards: DashboardKey[];
+  responsibilitiesEn: string[];
+  guardrailsEn: string[];
+}
+
+export interface DashboardDefinition {
+  key: StructureDashboardKey;
+  order: number;
+  category: 'administrative_hierarchy' | 'functional';
+  departmentCode: DepartmentCode;
+  defaultRole: ApprovedRole;
+  titleEn: string;
+  titleBn: string;
+  path: string;
+}
+
+export type TerritoryScopeLevel = 'national' | 'division' | 'district' | 'upazila_zone';
+
+export interface TerritoryAssignment {
+  id: string;
+  userId: string;
+  roleCode: ApprovedRole;
+  scopeLevel: TerritoryScopeLevel;
+  divisionId?: string;
+  divisionName?: string;
+  districtId?: string;
+  districtName?: string;
+  upazilaId?: string;
+  upazilaName?: string;
+  zoneId?: string;
+  zoneName?: string;
+  isActive: boolean;
+  assignedBy: string;
+  assignedAt: string;
+  updatedAt: string;
+}
+
+export interface UserDepartmentAssignment {
+  id: string;
+  userId: string;
+  departmentCode: DepartmentCode;
+  isPrimary: boolean;
+  assignedBy: string;
+  assignedAt: string;
+  updatedAt: string;
+}
+
+export interface GovernancePermissionOverride {
+  id: string;
+  userId: string;
+  resource: GovernanceResourceKey;
+  flags: ResourcePermissionFlags;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface GovernanceAuditEntry {
+  id: string;
+  actorId: string;
+  actorName: string;
+  actorRole: ApprovedRole | string;
+  action:
+    | 'DEPARTMENT_ASSIGNED'
+    | 'TERRITORY_ASSIGNED'
+    | 'PERMISSION_OVERRIDE_UPDATED'
+    | 'ROLE_ASSIGNED'
+    | 'GOVERNANCE_POLICY_CHECK'
+    | string;
+  targetUserId?: string;
+  departmentCode?: DepartmentCode;
+  territoryScopeLevel?: TerritoryScopeLevel;
+  previousValue?: unknown;
+  newValue?: unknown;
+  details: string;
+  createdAt: string;
+}
+
+export type ExecutiveApprovalCategory =
+  | 'settlement_payout'
+  | 'refund_dispute'
+  | 'territory_assignment'
+  | 'staff_onboarding'
+  | 'budget_expense'
+  | 'policy_exception';
+
+export type ExecutiveApprovalDecision = 'pending' | 'approved' | 'rejected';
+
+export interface ExecutiveApprovalRequest {
+  id: string;
+  category: ExecutiveApprovalCategory;
+  departmentCode: DepartmentCode;
+  title: string;
+  description: string;
+  referenceId?: string;
+  amountBdt?: number;
+  divisionName?: string;
+  districtName?: string;
+  zoneName?: string;
+  requestedByUserId: string;
+  requestedByName: string;
+  requestedByRole: ApprovedRole;
+  status: ExecutiveApprovalDecision;
+  decidedByUserId?: string;
+  decidedByName?: string;
+  decidedByRole?: ApprovedRole;
+  decisionReason?: string;
+  createdAt: string;
+  updatedAt: string;
+  decidedAt?: string;
+}
+
+export interface ManagingDirectorOverviewPayload {
+  generatedAt: string;
+  scope: 'nationwide';
+  geography: {
+    divisionsCount: number;
+    districtsCount: number;
+    upazilasZonesCount: number;
+  };
+  usersSummary: {
+    totalRegisteredUsers: number;
+    activeUsers: number;
+    suspendedOrPendingUsers: number;
+    customersCount: number;
+    networkersCount: number;
+    sellersCount: number;
+    deliveryRidersCount: number;
+    employeesAndAdminsCount: number;
+    roleWiseCounts: Record<ApprovedRole, number>;
+  };
+  networkSummary: {
+    registeredTreeMembers: number;
+    activeTreeMembers: number;
+    blankSlots: number;
+    totalTokensInCirculation: number;
+  };
+  departmentsSummary: Array<{
+    code: DepartmentCode;
+    order: number;
+    nameEn: string;
+    nameBn: string;
+    descriptionEn: string;
+    descriptionBn: string;
+    assignedStaffCount: number;
+    pendingApprovalsCount: number;
+    primaryRoles: ApprovedRole[];
+  }>;
+  administrativeHierarchy: {
+    managingDirectors: number;
+    superAdmins: number;
+    divisionalAdmins: number;
+    districtAdmins: number;
+    upazilaAdmins: number;
+    hrOfficers: number;
+    accountOfficers: number;
+    customerCareOfficers: number;
+    territoryAssignmentsCount: number;
+  };
+  executiveApprovals: ExecutiveApprovalRequest[];
+  pendingApprovalsCount: number;
+  recentActivities: GovernanceAuditEntry[];
+  permissionsSummary: {
+    canApproveExecutiveItems: boolean;
+    canMutateUserCredentialsOrIds: boolean;
+    canDeleteUsers: boolean;
+    superAdminOnlyBoundaryNoteEn: string;
+    superAdminOnlyBoundaryNoteBn: string;
+  };
+}

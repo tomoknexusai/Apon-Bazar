@@ -21,6 +21,7 @@ import {
 import { getAllDeliveryZones, DeliveryZone } from '../../services/DeliveryZoneService';
 import { useAuth } from '../../context/AuthContext';
 import { useECommerce } from '../../context/ECommerceContext';
+import { canApproveOperationalRouting, getRoleVisibleName } from '../../lib/rbac';
 import {
   Building2,
   MapPin,
@@ -91,12 +92,7 @@ export const OperationOfficeManagement: React.FC = () => {
   // Eligible officers pool from users
   const officerCandidates = useMemo(() => {
     return (users || []).filter(
-      (u) =>
-        u.accountStatus === 'active' &&
-        (u.primaryRole === 'operations_partner' ||
-          u.primaryRole === 'admin' ||
-          u.primaryRole === 'super_admin' ||
-          (u.roles && u.roles.includes('operations_partner')))
+      (u) => u.accountStatus === 'active' && canApproveOperationalRouting(u)
     );
   }, [users]);
 
@@ -391,7 +387,7 @@ export const OperationOfficeManagement: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleToggleStatus(office.operation_office_id)}
-                      className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] transition cursor-pointer ${
+                      className={`px-2.5 py-0.5 rounded-md font-bold text-[10px] transition cursor-pointer ${
                         office.status === 'active'
                           ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
                           : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
@@ -527,7 +523,7 @@ export const OperationOfficeManagement: React.FC = () => {
                       <option value="">-- ইউজার নির্বাচন করুন (ঐচ্ছিক) --</option>
                       {officerCandidates.map((u) => (
                         <option key={u.id} value={u.id}>
-                          {u.fullName || u.name} ({u.mobileNumber}) [{u.primaryRole}]
+                          {u.fullName || u.name} ({u.mobileNumber}) [{getRoleVisibleName(u.primaryRole, 'bn')}]
                         </option>
                       ))}
                     </select>

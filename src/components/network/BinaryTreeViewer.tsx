@@ -20,6 +20,7 @@ import { CustomerRegistrationModal } from '../auth/CustomerRegistrationModal';
 import { SlotReservationService } from '../../services/SlotReservationService';
 import { PlacementManagementModal } from './PlacementManagementModal';
 import { BinaryTreeLegend } from './BinaryTreeLegend';
+import { normalizeUserRole } from '../../lib/rbac';
 import {
   GitBranch,
   Zap,
@@ -80,9 +81,11 @@ export const BinaryTreeViewer: React.FC = () => {
     runDailyMatchingEngine
   } = useNetworkMarketing();
 
+  const effectiveViewerRole = normalizeUserRole(activeRole || currentUser?.primaryRole);
   const isAdminViewer =
-    (activeRole || currentUser?.primaryRole) === 'super_admin' ||
-    (activeRole || currentUser?.primaryRole) === 'admin';
+    effectiveViewerRole === 'super_admin' ||
+    effectiveViewerRole === 'divisional_admin' ||
+    effectiveViewerRole === 'district_admin';
 
   const defaultRootId = isAdminViewer
     ? COMPANY_MASTER_ROOT_ID

@@ -73,7 +73,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
     getApplicationsByMobile
   } = useRoleApplications();
 
-  // Active Tab: 'roles' (select one of 3) | 'admin' | 'operational_officer' | 'delivery_man' | 'tracker'
+  // Active Tab: 'roles' | 'divisional_admin' | 'district_admin' | 'upazila_admin' | 'delivery_rider' | 'tracker'
   const [activeTab, setActiveTab] = useState<'roles' | ApplicationRoleType | 'tracker'>(
     initialRole || 'roles'
   );
@@ -185,8 +185,8 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
       return;
     }
 
-    if (activeTab === 'operational_officer' && !upazila) {
-      setSubmitError('অপারেশনাল অফিসার পদের জন্য উপজেলা নির্বাচন আবশ্যক।');
+    if (activeTab === 'upazila_admin' && !upazila) {
+      setSubmitError('উপজেলা অ্যাডমিন / অপারেশনাল অফিসার পদের জন্য উপজেলা নির্বাচন আবশ্যক।');
       return;
     }
 
@@ -211,11 +211,11 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
         experienceYears,
         previousExperience: previousExperience || undefined,
         statementOfPurpose: statementOfPurpose || undefined,
-        vehicleType: activeTab === 'delivery_man' ? vehicleType : undefined,
-        vehicleRegNumber: activeTab === 'delivery_man' ? vehicleRegNumber : undefined,
-        drivingLicenseNumber: activeTab === 'delivery_man' ? drivingLicenseNumber : undefined,
-        emergencyContact: activeTab === 'delivery_man' ? emergencyContact : undefined,
-        emergencyContactRelation: activeTab === 'delivery_man' ? emergencyContactRelation : undefined
+        vehicleType: activeTab === 'delivery_rider' ? vehicleType : undefined,
+        vehicleRegNumber: activeTab === 'delivery_rider' ? vehicleRegNumber : undefined,
+        drivingLicenseNumber: activeTab === 'delivery_rider' ? drivingLicenseNumber : undefined,
+        emergencyContact: activeTab === 'delivery_rider' ? emergencyContact : undefined,
+        emergencyContactRelation: activeTab === 'delivery_rider' ? emergencyContactRelation : undefined
       });
 
       if (!res.success) {
@@ -265,10 +265,10 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-400/20 text-emerald-200 border border-emerald-300/30 px-2 py-0.5 rounded-full">
+                  <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-400/20 text-emerald-200 border border-emerald-300/30 px-2 py-0.5 rounded-md">
                     Apon Bazar CAREER & LEADERSHIP
                   </span>
-                  <span className="text-[10px] bg-amber-400/20 text-amber-300 border border-amber-300/30 px-2 py-0.5 rounded-full font-bold">
+                  <span className="text-[10px] bg-amber-400/20 text-amber-300 border border-amber-300/30 px-2 py-0.5 rounded-md font-bold">
                     Official Portal
                   </span>
                 </div>
@@ -309,49 +309,65 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                setActiveTab('admin');
+                setActiveTab('district_admin');
                 setSubmittedApp(null);
                 setSubmitError(null);
               }}
-              className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${
-                activeTab === 'admin'
+              className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer whitespace-nowrap ${
+                activeTab === 'district_admin'
                   ? 'bg-white text-emerald-900 shadow-xs'
                   : 'bg-white/10 hover:bg-white/20 text-white'
               }`}
             >
-              1. {language === 'bn' ? 'জেলা অ্যাডমিন' : 'APPLY FOR ADMIN'}
+              1. {language === 'bn' ? 'জেলা অ্যাডমিন' : 'DISTRICT ADMIN'}
             </button>
 
             <button
               type="button"
               onClick={() => {
-                setActiveTab('operational_officer');
+                setActiveTab('upazila_admin');
                 setSubmittedApp(null);
                 setSubmitError(null);
               }}
-              className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${
-                activeTab === 'operational_officer'
+              className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer whitespace-nowrap ${
+                activeTab === 'upazila_admin'
                   ? 'bg-white text-emerald-900 shadow-xs'
                   : 'bg-white/10 hover:bg-white/20 text-white'
               }`}
             >
-              2. {language === 'bn' ? 'অপারেশনাল অফিসার' : 'OPERATIONAL OFFICER'}
+              2. {language === 'bn' ? 'উপজেলা অ্যাডমিন / অফিসার' : 'UPAZILA ADMIN / OFFICER'}
             </button>
 
             <button
               type="button"
               onClick={() => {
-                setActiveTab('delivery_man');
+                setActiveTab('delivery_rider');
                 setSubmittedApp(null);
                 setSubmitError(null);
               }}
-              className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer ${
-                activeTab === 'delivery_man'
+              className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer whitespace-nowrap ${
+                activeTab === 'delivery_rider'
                   ? 'bg-white text-emerald-900 shadow-xs'
                   : 'bg-white/10 hover:bg-white/20 text-white'
               }`}
             >
-              3. {language === 'bn' ? 'ডেলিভারি ম্যান' : 'DELIVERY MAN'}
+              3. {language === 'bn' ? 'ডেলিভারি রাইডার' : 'DELIVERY RIDER'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('divisional_admin');
+                setSubmittedApp(null);
+                setSubmitError(null);
+              }}
+              className={`px-3 py-1.5 rounded-xl font-bold transition-all shrink-0 cursor-pointer whitespace-nowrap ${
+                activeTab === 'divisional_admin'
+                  ? 'bg-white text-emerald-900 shadow-xs'
+                  : 'bg-white/10 hover:bg-white/20 text-white'
+              }`}
+            >
+              4. {language === 'bn' ? 'বিভাগীয় অ্যাডমিন' : 'DIVISIONAL ADMIN'}
             </button>
 
             <button
@@ -423,7 +439,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                       <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
                         <Building2 className="w-6 h-6" />
                       </div>
-                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700">
+                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700">
                         ১ জেলা = ১ অ্যাডমিন
                       </span>
                     </div>
@@ -454,31 +470,31 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveTab('admin');
+                      setActiveTab('district_admin');
                       setSubmittedApp(null);
                     }}
-                    className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 shadow-xs cursor-pointer"
+                    className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 shadow-xs cursor-pointer whitespace-nowrap"
                   >
-                    <span>{language === 'bn' ? 'APPLY FOR ADMIN' : 'APPLY FOR ADMIN'}</span>
+                    <span>APPLY FOR DISTRICT ADMIN</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
 
-                {/* 2. APPLY FOR OPERATIONAL OFFICER */}
+                {/* 2. APPLY FOR UPAZILA ADMIN / OPERATIONAL OFFICER */}
                 <div className="relative p-5 rounded-3xl border-2 border-teal-200 dark:border-teal-800/60 bg-gradient-to-b from-teal-50/70 to-white dark:from-teal-950/20 dark:to-neutral-900 flex flex-col justify-between space-y-4 hover:border-teal-500 transition-all shadow-xs group">
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="w-12 h-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
                         <Briefcase className="w-6 h-6" />
                       </div>
-                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 border border-teal-300 dark:border-teal-700">
+                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 border border-teal-300 dark:border-teal-700">
                         ১ উপজেলা = ১ অফিসার
                       </span>
                     </div>
 
                     <div>
                       <h5 className="font-black text-sm text-neutral-900 dark:text-white">
-                        {language === 'bn' ? '২. অপারেশনাল অফিসার' : '2. OPERATIONAL OFFICER'}
+                        {language === 'bn' ? '২. উপজেলা অ্যাডমিন / অপারেশনাল অফিসার' : '2. UPAZILA ADMIN / OFFICER'}
                       </h5>
                       <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 leading-relaxed">
                         {language === 'bn'
@@ -502,31 +518,31 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveTab('operational_officer');
+                      setActiveTab('upazila_admin');
                       setSubmittedApp(null);
                     }}
-                    className="w-full py-2.5 px-4 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 shadow-xs cursor-pointer"
+                    className="w-full py-2.5 px-4 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 shadow-xs cursor-pointer whitespace-nowrap"
                   >
-                    <span>{language === 'bn' ? 'APPLY FOR OPERATIONAL OFFICER' : 'APPLY FOR OPERATIONAL OFFICER'}</span>
+                    <span>APPLY FOR UPAZILA ADMIN / OFFICER</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
 
-                {/* 3. APPLY FOR PRODUCT DELIVERY MAN */}
+                {/* 3. APPLY FOR DELIVERY RIDER */}
                 <div className="relative p-5 rounded-3xl border-2 border-emerald-200 dark:border-emerald-800/60 bg-gradient-to-b from-emerald-50/70 to-white dark:from-emerald-950/20 dark:to-neutral-900 flex flex-col justify-between space-y-4 hover:border-emerald-500 transition-all shadow-xs group">
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
                         <Truck className="w-6 h-6" />
                       </div>
-                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
+                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
                         আনলিমিটেড আসন
                       </span>
                     </div>
 
                     <div>
                       <h5 className="font-black text-sm text-neutral-900 dark:text-white">
-                        {language === 'bn' ? '৩. প্রোডাক্ট ডেলিভারি ম্যান' : '3. PRODUCT DELIVERY MAN'}
+                        {language === 'bn' ? '৩. ডেলিভারি রাইডার' : '3. DELIVERY RIDER'}
                       </h5>
                       <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 leading-relaxed">
                         {language === 'bn'
@@ -550,12 +566,12 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveTab('delivery_man');
+                      setActiveTab('delivery_rider');
                       setSubmittedApp(null);
                     }}
-                    className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 shadow-xs cursor-pointer"
+                    className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 shadow-xs cursor-pointer whitespace-nowrap"
                   >
-                    <span>{language === 'bn' ? 'APPLY FOR PRODUCT DELIVERY MAN' : 'APPLY FOR DELIVERY MAN'}</span>
+                    <span>APPLY FOR DELIVERY RIDER</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -574,14 +590,14 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
               </div>
 
               <div className="space-y-1">
-                <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 px-2.5 py-1 rounded-full border border-emerald-300">
+                <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200 px-2.5 py-1 rounded-md border border-emerald-300">
                   আবেদন সফলভাবে গৃহীত হয়েছে
                 </span>
                 <h4 className="text-lg font-black text-emerald-900 dark:text-emerald-100 mt-2">
                   ধন্যবাদ, {submittedApp.fullName}!
                 </h4>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300 max-w-md mx-auto">
-                  আপনার {submittedApp.roleType === 'admin' ? 'জেলা অ্যাডমিন' : submittedApp.roleType === 'operational_officer' ? 'উপজেলা অপারেশনাল অফিসার' : 'প্রোডাক্ট ডেলিভারি ম্যান'} পদের আবেদনটি পর্যালোচনার জন্য জমা হয়েছে।
+                  আপনার {submittedApp.roleType === 'divisional_admin' ? 'বিভাগীয় অ্যাডমিন' : submittedApp.roleType === 'district_admin' ? 'জেলা অ্যাডমিন' : submittedApp.roleType === 'upazila_admin' ? 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার' : 'ডেলিভারি রাইডার'} পদের আবেদনটি পর্যালোচনার জন্য জমা হয়েছে।
                 </p>
               </div>
 
@@ -629,9 +645,9 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
           )}
 
           {/* =========================================================================
-              VIEW 3: SPECIFIC APPLICATION FORM (ADMIN / OPS OFFICER / DELIVERY MAN)
+              VIEW 3: SPECIFIC APPLICATION FORM (DIVISIONAL / DISTRICT / UPAZILA / RIDER)
              ========================================================================= */}
-          {(activeTab === 'admin' || activeTab === 'operational_officer' || activeTab === 'delivery_man') && !submittedApp && (
+          {(activeTab === 'divisional_admin' || activeTab === 'district_admin' || activeTab === 'upazila_admin' || activeTab === 'delivery_rider') && !submittedApp && (
             <form onSubmit={handleSubmit} className="space-y-5 animate-in fade-in">
               
               {/* Form Title & Role Description */}
@@ -639,16 +655,18 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                 <div className="flex items-center gap-2.5">
                   <div
                     className={`w-9 h-9 rounded-xl text-white flex items-center justify-center shadow-xs ${
-                      activeTab === 'admin'
+                      activeTab === 'divisional_admin'
+                        ? 'bg-violet-600'
+                        : activeTab === 'district_admin'
                         ? 'bg-indigo-600'
-                        : activeTab === 'operational_officer'
+                        : activeTab === 'upazila_admin'
                         ? 'bg-teal-600'
                         : 'bg-emerald-600'
                     }`}
                   >
-                    {activeTab === 'admin' ? (
+                    {activeTab === 'divisional_admin' || activeTab === 'district_admin' ? (
                       <Building2 className="w-5 h-5" />
-                    ) : activeTab === 'operational_officer' ? (
+                    ) : activeTab === 'upazila_admin' ? (
                       <Briefcase className="w-5 h-5" />
                     ) : (
                       <Truck className="w-5 h-5" />
@@ -656,18 +674,22 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                   </div>
                   <div>
                     <h4 className="font-black text-sm sm:text-base text-neutral-900 dark:text-white">
-                      {activeTab === 'admin'
+                      {activeTab === 'divisional_admin'
+                        ? 'বিভাগীয় অ্যাডমিন আবেদন ফরম (Divisional Admin Application)'
+                        : activeTab === 'district_admin'
                         ? 'জেলা অ্যাডমিন আবেদন ফরম (District Admin Application)'
-                        : activeTab === 'operational_officer'
-                        ? 'উপজেলা অপারেশনাল অফিসার আবেদন ফরম (Operational Officer)'
-                        : 'প্রোডাক্ট ডেলিভারি ম্যান আবেদন ফরম (Delivery Rider)'}
+                        : activeTab === 'upazila_admin'
+                        ? 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার আবেদন ফরম (Upazila Admin / Operational Officer)'
+                        : 'ডেলিভারি রাইডার আবেদন ফরম (Delivery Rider)'}
                     </h4>
                     <p className="text-[11px] text-neutral-500">
-                      {activeTab === 'admin'
+                      {activeTab === 'divisional_admin'
+                        ? 'বিভাগীয় পর্যায়ের অনুমোদিত সমন্বয় ও তদারকি পদ।'
+                        : activeTab === 'district_admin'
                         ? 'প্রতি জেলায় সর্বোচ্চ ১ জন অনুমোদিত অ্যাডমিন।'
-                        : activeTab === 'operational_officer'
-                        ? 'প্রতি উপজেলায় সর্বোচ্চ ১ জন অনুমোদিত অপারেশনাল অফিসার।'
-                        : 'আনলিমিটেড ডেলিভারি ম্যান রেজিস্ট্রেশন।'}
+                        : activeTab === 'upazila_admin'
+                        ? 'প্রতি উপজেলায় সর্বোচ্চ ১ জন অনুমোদিত উপজেলা অ্যাডমিন / অপারেশনাল অফিসার।'
+                        : 'আনলিমিটেড ডেলিভারি রাইডার রেজিস্ট্রেশন।'}
                     </p>
                   </div>
                 </div>
@@ -682,7 +704,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
               </div>
 
               {/* LIVE VACANCY / AREA STATUS BANNER */}
-              {activeTab === 'admin' && (
+              {activeTab === 'district_admin' && (
                 <div
                   className={`p-3.5 rounded-2xl border text-xs flex items-start gap-3 ${
                     districtAdminVacancy.isVacant
@@ -711,7 +733,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                 </div>
               )}
 
-              {activeTab === 'operational_officer' && (
+              {activeTab === 'upazila_admin' && (
                 <div
                   className={`p-3.5 rounded-2xl border text-xs flex items-start gap-3 ${
                     upazilaOfficerVacancy.isVacant
@@ -740,14 +762,14 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                 </div>
               )}
 
-              {activeTab === 'delivery_man' && (
+              {activeTab === 'delivery_rider' && (
                 <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs flex items-center justify-between">
                   <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>{district} জেলায় আনলিমিটেড ডেলিভারি ম্যান যুক্ত হতে পারেন।</span>
+                    <span>{district} জেলায় আনলিমিটেড ডেলিভারি রাইডার যুক্ত হতে পারেন।</span>
                   </div>
-                  <span className="text-[10px] font-bold bg-emerald-200 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-100 px-2 py-0.5 rounded-md">
-                    সক্রিয় ডেলিভারি ম্যান: {deliveryMenStats.activeCount} জন
+                  <span className="text-[10px] font-bold bg-emerald-200 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-100 px-2 py-0.5 rounded-md tabular-nums">
+                    সক্রিয় ডেলিভারি রাইডার: {deliveryMenStats.activeCount} জন
                   </span>
                 </div>
               )}
@@ -886,7 +908,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                     </select>
                   </div>
 
-                  {(activeTab === 'operational_officer' || activeTab === 'delivery_man') && (
+                  {(activeTab === 'upazila_admin' || activeTab === 'delivery_rider') && (
                     <div>
                       <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
                         উপজেলা (Upazila) *
@@ -907,7 +929,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                     </div>
                   )}
 
-                  {activeTab === 'delivery_man' && (
+                  {activeTab === 'delivery_rider' && (
                     <div>
                       <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
                         ইউনিয়ন / এলাকা (Union / Area)
@@ -927,7 +949,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                     </div>
                   )}
 
-                  <div className={activeTab === 'admin' ? 'sm:col-span-2' : 'sm:col-span-2 md:col-span-2'}>
+                  <div className={activeTab === 'district_admin' || activeTab === 'divisional_admin' ? 'sm:col-span-2' : 'sm:col-span-2 md:col-span-2'}>
                     <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
                       বিস্তারিত ঠিকানা / অফিস লোকেশন (Full Address)
                     </label>
@@ -943,7 +965,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
               </div>
 
               {/* SECTION 3: Role Specific Qualifications / Vehicle Info */}
-              {activeTab === 'delivery_man' ? (
+              {activeTab === 'delivery_rider' ? (
                 /* Delivery Man Specific: Vehicle & Emergency Contact */
                 <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/40 border border-neutral-200 dark:border-neutral-800 space-y-3">
                   <h5 className="font-bold text-xs text-neutral-900 dark:text-white flex items-center gap-2">
@@ -1113,16 +1135,18 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                   type="submit"
                   disabled={
                     isSubmitting ||
-                    (activeTab === 'admin' && !districtAdminVacancy.isVacant) ||
-                    (activeTab === 'operational_officer' && !upazilaOfficerVacancy.isVacant)
+                    (activeTab === 'district_admin' && !districtAdminVacancy.isVacant) ||
+                    (activeTab === 'upazila_admin' && !upazilaOfficerVacancy.isVacant)
                   }
                   className={`px-6 py-2.5 rounded-2xl font-black text-xs text-white transition-all shadow-md flex items-center gap-2 cursor-pointer ${
-                    (activeTab === 'admin' && !districtAdminVacancy.isVacant) ||
-                    (activeTab === 'operational_officer' && !upazilaOfficerVacancy.isVacant)
+                    (activeTab === 'district_admin' && !districtAdminVacancy.isVacant) ||
+                    (activeTab === 'upazila_admin' && !upazilaOfficerVacancy.isVacant)
                       ? 'bg-neutral-400 dark:bg-neutral-700 cursor-not-allowed'
-                      : activeTab === 'admin'
+                      : activeTab === 'divisional_admin'
+                      ? 'bg-violet-600 hover:bg-violet-700'
+                      : activeTab === 'district_admin'
                       ? 'bg-indigo-600 hover:bg-indigo-700'
-                      : activeTab === 'operational_officer'
+                      : activeTab === 'upazila_admin'
                       ? 'bg-teal-600 hover:bg-teal-700'
                       : 'bg-emerald-600 hover:bg-emerald-700'
                   }`}
@@ -1136,11 +1160,13 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                     <>
                       <CheckCircle className="w-4 h-4" />
                       <span>
-                        {activeTab === 'admin'
+                        {activeTab === 'divisional_admin'
+                          ? 'বিভাগীয় অ্যাডমিন আবেদন জমা দিন'
+                          : activeTab === 'district_admin'
                           ? 'জেলা অ্যাডমিন আবেদন জমা দিন'
-                          : activeTab === 'operational_officer'
-                          ? 'অপারেশনাল অফিসার আবেদন জমা দিন'
-                          : 'ডেলিভারি ম্যান আবেদন জমা দিন'}
+                          : activeTab === 'upazila_admin'
+                          ? 'উপজেলা অ্যাডমিন / অফিসার আবেদন জমা দিন'
+                          : 'ডেলিভারি রাইডার আবেদন জমা দিন'}
                       </span>
                     </>
                   )}
@@ -1197,7 +1223,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                     </div>
 
                     <span
-                      className={`text-xs font-extrabold px-3 py-1 rounded-full uppercase tracking-tight flex items-center gap-1.5 ${
+                      className={`text-xs font-extrabold px-3 py-1 rounded-md uppercase tracking-tight flex items-center gap-1.5 ${
                         searchedApplication.status === 'approved'
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200 border border-emerald-300'
                           : searchedApplication.status === 'under_review'
@@ -1208,7 +1234,7 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                       }`}
                     >
                       {searchedApplication.status === 'approved' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
-                      {searchedApplication.status === 'under_review' && <Clock className="w-3.5 h-3.5 text-amber-600 animate-pulse" />}
+                      {searchedApplication.status === 'under_review' && <Clock className="w-3.5 h-3.5 text-amber-600" />}
                       {searchedApplication.status === 'rejected' && <XCircle className="w-3.5 h-3.5 text-rose-600" />}
                       {searchedApplication.status === 'pending' && <Clock className="w-3.5 h-3.5 text-blue-600" />}
                       <span>
@@ -1227,11 +1253,13 @@ export const ApplicationHubModal: React.FC<ApplicationHubModalProps> = ({
                     <div>
                       <span className="font-bold block text-neutral-800 dark:text-neutral-200">আবেদনকৃত পদ:</span>
                       <span>
-                        {searchedApplication.roleType === 'admin'
+                        {searchedApplication.roleType === 'divisional_admin'
+                          ? 'বিভাগীয় অ্যাডমিন (Divisional Admin)'
+                          : searchedApplication.roleType === 'district_admin'
                           ? 'জেলা অ্যাডমিন (District Admin)'
-                          : searchedApplication.roleType === 'operational_officer'
-                          ? 'অপারেশনাল অফিসার (Ops Officer)'
-                          : 'প্রোডাক্ট ডেলিভারি ম্যান (Delivery Man)'}
+                          : searchedApplication.roleType === 'upazila_admin'
+                          ? 'উপজেলা অ্যাডমিন / অফিসার (Upazila Admin)'
+                          : 'ডেলিভারি রাইডার (Delivery Rider)'}
                       </span>
                     </div>
                     <div>

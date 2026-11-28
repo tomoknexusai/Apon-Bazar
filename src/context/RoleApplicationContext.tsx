@@ -97,315 +97,18 @@ interface RoleApplicationContextType {
 const STORAGE_APPLICATIONS_KEY = 'aano_bazar_role_applications_v2';
 const STORAGE_APP_AUDIT_LOGS_KEY = 'aano_bazar_app_audit_logs_v2';
 
-// Seed demo applications
-const initialSeedApplications: RoleApplication[] = [
-  {
-    id: 'APP-000001',
-    applicationId: 'APP-000001',
-    trackingNumber: 'APP-ADM-260101',
-    roleType: 'admin',
-    appliedPosition: 'Admin',
-    fullName: 'তানজিনা রহমান',
-    applicantName: 'তানজিনা রহমান',
-    mobileNumber: '01711000002',
-    email: 'tanjina.admin@aponbazar.com',
-    nationalId: '19942691234567892',
-    dateOfBirth: '1994-05-20',
-    gender: 'female',
-    division: 'ঢাকা',
-    district: 'ঢাকা',
-    upazila: 'গুলশান',
-    unionName: 'গুলশান-১',
-    address: 'ব্লক বি, রোড ৫১, গুলশান-১, ঢাকা',
-    fullAddress: 'ব্লক বি, রোড ৫১, গুলশান-১, ঢাকা',
-    educationalQualification: 'MBA in Management, Dhaka University',
-    experienceYears: '5+ Years',
-    previousExperience: 'Former Regional Operations Lead at Retail Co.',
-    statementOfPurpose: 'Dedicated to modernizing grocery and e-commerce distribution across Dhaka District.',
-    documents: [
-      { title: 'National ID Card (Front & Back)', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' },
-      { title: 'Educational Certificate (MBA)', url: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' },
-      { title: 'Trade/Professional Reference', url: 'https://images.unsplash.com/photo-1450133064473-71024230f91b?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' }
-    ],
-    profilePhotoUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&q=80&w=250',
-    nidFrontPhotoUrl: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400',
-    status: 'Approved',
-    reviewedBy: 'Mirza Khatib Uddin (Super Admin)',
-    reviewedByUserId: FIXED_SUPER_ADMIN_ID,
-    reviewedByUserName: 'Mirza Khatib Uddin',
-    reviewDate: '2026-01-02',
-    reviewedAt: '2026-01-02T10:00:00.000Z',
-    adminNotes: 'Candidate has exemplary qualifications and leadership credentials for Dhaka District Admin role.',
-    internalNotes: [
-      { id: 'NOTE-001', authorId: FIXED_SUPER_ADMIN_ID, authorName: 'Mirza Khatib Uddin', text: 'Document verification and background check completed successfully.', createdAt: '2026-01-02T09:30:00.000Z' }
-    ],
-    history: [
-      { id: 'HIST-001', action: 'Application Submitted', actorId: 'usr-applicant-01', actorName: 'তানজিনা রহমান', timestamp: '2026-01-01T08:30:00.000Z', note: 'Public Portal Submission' },
-      { id: 'HIST-002', action: 'Application Reviewed', actorId: FIXED_SUPER_ADMIN_ID, actorName: 'Mirza Khatib Uddin', timestamp: '2026-01-02T09:15:00.000Z', note: 'Put under executive review' },
-      { id: 'HIST-003', action: 'Application Approved', actorId: FIXED_SUPER_ADMIN_ID, actorName: 'Mirza Khatib Uddin', timestamp: '2026-01-02T10:00:00.000Z', note: 'Approved and granted District Admin role (ADM-DHAKA-01)' }
-    ],
-    assignedUserId: 'usr-admin-02',
-    assignedRoleUniqueId: 'ADM-DHAKA-01',
-    approvedAt: '2026-01-02T10:00:00.000Z',
-    applicationDate: '2026-01-01',
-    createdAt: '2026-01-01T08:30:00.000Z',
-    updatedAt: '2026-01-02T10:00:00.000Z'
-  },
-  {
-    id: 'APP-000002',
-    applicationId: 'APP-000002',
-    trackingNumber: 'APP-OPS-260102',
-    roleType: 'operational_officer',
-    appliedPosition: 'Operations Officer',
-    fullName: 'ফরিদা পারভীন',
-    applicantName: 'ফরিদা পারভীন',
-    mobileNumber: '01611000005',
-    email: 'farida.ops@aponbazar.com',
-    nationalId: '19912691234567895',
-    dateOfBirth: '1991-03-30',
-    gender: 'female',
-    division: 'রাজশাহী',
-    district: 'রাজশাহী',
-    upazila: 'বোয়ালিয়া',
-    unionName: 'সাহেব বাজার',
-    address: 'হাব ভবন ৩য় তলা, সাহেব বাজার, বোয়ালিয়া, রাজশাহী',
-    fullAddress: 'হাব ভবন ৩য় তলা, সাহেব বাজার, বোয়ালিয়া, রাজশাহী',
-    educationalQualification: 'BBA in Supply Chain Management',
-    experienceYears: '4 Years',
-    previousExperience: 'Hub in-charge and logistics coordinator',
-    statementOfPurpose: 'Ensuring 100% same-day and fresh deliveries across Boalia Upazila.',
-    documents: [
-      { title: 'NID Card Copy', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' },
-      { title: 'Supply Chain Diploma', url: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' }
-    ],
-    profilePhotoUrl: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&q=80&w=250',
-    status: 'Approved',
-    reviewedBy: 'Mirza Khatib Uddin (Super Admin)',
-    reviewedByUserId: FIXED_SUPER_ADMIN_ID,
-    reviewedByUserName: 'Mirza Khatib Uddin',
-    reviewDate: '2026-01-12',
-    reviewedAt: '2026-01-12T14:00:00.000Z',
-    adminNotes: 'Approved as Upazila Operations Officer for Boalia Upazila.',
-    internalNotes: [],
-    history: [
-      { id: 'HIST-004', action: 'Application Submitted', actorId: 'usr-applicant-02', actorName: 'ফরিদা পারভীন', timestamp: '2026-01-10T11:20:00.000Z', note: 'Public Portal Submission' },
-      { id: 'HIST-005', action: 'Application Approved', actorId: FIXED_SUPER_ADMIN_ID, actorName: 'Mirza Khatib Uddin', timestamp: '2026-01-12T14:00:00.000Z', note: 'Assigned OPS-BOALIA-01' }
-    ],
-    assignedUserId: 'usr-partner-05',
-    assignedRoleUniqueId: 'OPS-BOALIA-01',
-    approvedAt: '2026-01-12T14:00:00.000Z',
-    applicationDate: '2026-01-10',
-    createdAt: '2026-01-10T11:20:00.000Z',
-    updatedAt: '2026-01-12T14:00:00.000Z'
-  },
-  {
-    id: 'APP-000003',
-    applicationId: 'APP-000003',
-    trackingNumber: 'APP-DEL-260103',
-    roleType: 'delivery_man',
-    appliedPosition: 'Product Delivery Man',
-    fullName: 'রাশেদুল হাসান',
-    applicantName: 'রাশেদুল হাসান',
-    mobileNumber: '01511000006',
-    email: 'rashedul.del@aponbazar.com',
-    nationalId: '19982691234567896',
-    dateOfBirth: '1998-09-18',
-    gender: 'male',
-    division: 'ঢাকা',
-    district: 'ঢাকা',
-    upazila: 'মিরপুর',
-    unionName: 'মিরপুর-১০',
-    address: 'ব্লক সি, লাইন ২, মিরপুর-১০, ঢাকা',
-    fullAddress: 'ব্লক সি, লাইন ২, মিরপুর-১০, ঢাকা',
-    vehicleType: 'Motorcycle',
-    vehicleRegNumber: 'DHAKA-METRO-HA-12-3456',
-    drivingLicenseNumber: 'DL-88392019',
-    emergencyContact: '01711223344',
-    emergencyContactRelation: 'Brother',
-    educationalQualification: 'HSC Passed',
-    experienceYears: '3 Years',
-    previousExperience: 'Food & Express parcel delivery rider',
-    statementOfPurpose: 'Eager to serve customers with speed, precision, and courtesy.',
-    documents: [
-      { title: 'Driving License Copy', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' },
-      { title: 'Vehicle Registration Document', url: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' }
-    ],
-    profilePhotoUrl: 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?auto=format&fit=crop&q=80&w=250',
-    status: 'Approved',
-    reviewedBy: 'Mirza Khatib Uddin (Super Admin)',
-    reviewedByUserId: FIXED_SUPER_ADMIN_ID,
-    reviewedByUserName: 'Mirza Khatib Uddin',
-    reviewDate: '2026-01-15',
-    reviewedAt: '2026-01-15T09:00:00.000Z',
-    adminNotes: 'Valid license and motorcycle verified. Assigned Mirpur delivery route.',
-    internalNotes: [],
-    history: [
-      { id: 'HIST-006', action: 'Application Submitted', actorId: 'usr-applicant-03', actorName: 'রাশেদুল হাসান', timestamp: '2026-01-14T15:10:00.000Z', note: 'Public Portal Submission' },
-      { id: 'HIST-007', action: 'Application Approved', actorId: FIXED_SUPER_ADMIN_ID, actorName: 'Mirza Khatib Uddin', timestamp: '2026-01-15T09:00:00.000Z', note: 'Assigned DEL-MIRPUR-01' }
-    ],
-    assignedUserId: 'usr-rider-06',
-    assignedRoleUniqueId: 'DEL-MIRPUR-01',
-    approvedAt: '2026-01-15T09:00:00.000Z',
-    applicationDate: '2026-01-14',
-    createdAt: '2026-01-14T15:10:00.000Z',
-    updatedAt: '2026-01-15T09:00:00.000Z'
-  },
-  {
-    id: 'APP-000004',
-    applicationId: 'APP-000004',
-    trackingNumber: 'APP-ADM-260210',
-    roleType: 'admin',
-    appliedPosition: 'Admin',
-    fullName: 'মোঃ শহিদুল আলম',
-    applicantName: 'মোঃ শহিদুল আলম',
-    mobileNumber: '01819876543',
-    email: 'shahidul.khulna@gmail.com',
-    nationalId: '19892691234567898',
-    dateOfBirth: '1989-08-14',
-    gender: 'male',
-    division: 'খুলনা',
-    district: 'খুলনা',
-    upazila: 'খুলনা সদর',
-    unionName: 'সোনাডাঙ্গা',
-    address: 'মজিদ স্মরণী, সোনাডাঙ্গা, খুলনা',
-    fullAddress: 'মজিদ স্মরণী, সোনাডাঙ্গা, খুলনা',
-    educationalQualification: 'Masters in Economics, Rajshahi University',
-    experienceYears: '6 Years',
-    previousExperience: 'Business Development Manager at Agro Export Ltd.',
-    statementOfPurpose: 'I want to lead APON BAZAR operations across Khulna District as the District Admin.',
-    documents: [
-      { title: 'National ID Card', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' },
-      { title: 'Academic Certificate (Masters)', url: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' }
-    ],
-    profilePhotoUrl: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&q=80&w=250',
-    status: 'Pending',
-    adminNotes: 'Under review for Khulna District Admin appointment.',
-    internalNotes: [],
-    history: [
-      { id: 'HIST-008', action: 'Application Submitted', actorId: 'usr-applicant-04', actorName: 'মোঃ শহিদুল আলম', timestamp: '2026-02-10T11:00:00.000Z', note: 'Public Portal Submission' }
-    ],
-    applicationDate: '2026-02-10',
-    createdAt: '2026-02-10T11:00:00.000Z',
-    updatedAt: '2026-02-10T11:00:00.000Z'
-  },
-  {
-    id: 'APP-000005',
-    applicationId: 'APP-000005',
-    trackingNumber: 'APP-OPS-260215',
-    roleType: 'operational_officer',
-    appliedPosition: 'Operations Officer',
-    fullName: 'আরিফুল ইসলাম সুজন',
-    applicantName: 'আরিফুল ইসলাম সুজন',
-    mobileNumber: '01912345670',
-    email: 'ariful.dumuria@gmail.com',
-    nationalId: '19932691234567877',
-    dateOfBirth: '1993-11-22',
-    gender: 'male',
-    division: 'খুলনা',
-    district: 'খুলনা',
-    upazila: 'ডুমুরিয়া',
-    unionName: 'ডুমুরিয়া সদর',
-    address: 'ডুমুরিয়া বাজার রোড, ডুমুরিয়া, খুলনা',
-    fullAddress: 'ডুমুরিয়া বাজার রোড, ডুমুরিয়া, খুলনা',
-    educationalQualification: 'Graduation in Management',
-    experienceYears: '3.5 Years',
-    previousExperience: 'Local FMCG Distribution Supervisor',
-    statementOfPurpose: 'Eager to manage and monitor order distribution in Dumuria Upazila.',
-    documents: [
-      { title: 'National ID Card', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' }
-    ],
-    profilePhotoUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&q=80&w=250',
-    status: 'Pending',
-    internalNotes: [],
-    history: [
-      { id: 'HIST-009', action: 'Application Submitted', actorId: 'usr-applicant-05', actorName: 'আরিফুল ইসলাম সুজন', timestamp: '2026-02-15T09:45:00.000Z', note: 'Public Portal Submission' }
-    ],
-    applicationDate: '2026-02-15',
-    createdAt: '2026-02-15T09:45:00.000Z',
-    updatedAt: '2026-02-15T09:45:00.000Z'
-  },
-  {
-    id: 'APP-000006',
-    applicationId: 'APP-000006',
-    trackingNumber: 'APP-DEL-260218',
-    roleType: 'delivery_man',
-    appliedPosition: 'Product Delivery Man',
-    fullName: 'সাজ্জাদ হোসেন রনি',
-    applicantName: 'সাজ্জাদ হোসেন রনি',
-    mobileNumber: '01755123456',
-    email: 'sajjad.rider@gmail.com',
-    nationalId: '19992691234567844',
-    dateOfBirth: '1999-04-12',
-    gender: 'male',
-    division: 'খুলনা',
-    district: 'খুলনা',
-    upazila: 'ডুমুরিয়া',
-    unionName: 'ডুমুরিয়া সদর',
-    address: 'শান্তিনগর, ডুমুরিয়া, খুলনা',
-    fullAddress: 'শান্তিনগর, ডুমুরিয়া, খুলনা',
-    vehicleType: 'Bicycle',
-    emergencyContact: '01755998877',
-    emergencyContactRelation: 'Father',
-    educationalQualification: 'HSC',
-    experienceYears: '1 Year',
-    previousExperience: 'Courier Delivery Boy',
-    statementOfPurpose: 'Fast and reliable delivery in Dumuria local area.',
-    documents: [
-      { title: 'NID Card Copy', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' }
-    ],
-    profilePhotoUrl: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&q=80&w=250',
-    status: 'Pending',
-    internalNotes: [],
-    history: [
-      { id: 'HIST-010', action: 'Application Submitted', actorId: 'usr-applicant-06', actorName: 'সাজ্জাদ হোসেন রনি', timestamp: '2026-02-18T14:30:00.000Z', note: 'Public Portal Submission' }
-    ],
-    applicationDate: '2026-02-18',
-    createdAt: '2026-02-18T14:30:00.000Z',
-    updatedAt: '2026-02-18T14:30:00.000Z'
-  }
-];
+const CONFIRMED_DEMO_APP_IDS = new Set([
+  'APP-000001',
+  'APP-000002',
+  'APP-000003',
+  'APP-000004',
+  'APP-000005',
+  'APP-000006'
+]);
 
-const initialSeedAuditLogs: ApplicationAuditLog[] = [
-  {
-    id: 'AUD-APP-001',
-    superAdminId: FIXED_SUPER_ADMIN_ID,
-    superAdminName: 'Mirza Khatib Uddin',
-    applicationId: 'APP-000001',
-    applicantName: 'তানজিনা রহমান',
-    appliedPosition: 'Admin',
-    action: 'Application Approved',
-    date: '2026-01-02',
-    time: '10:00:00',
-    reasonOrNote: 'District Admin appointed for Dhaka District with Role ID ADM-DHAKA-01',
-    createdAt: '2026-01-02T10:00:00.000Z'
-  },
-  {
-    id: 'AUD-APP-002',
-    superAdminId: FIXED_SUPER_ADMIN_ID,
-    superAdminName: 'Mirza Khatib Uddin',
-    applicationId: 'APP-000002',
-    applicantName: 'ফরিদা পারভীন',
-    appliedPosition: 'Operations Officer',
-    action: 'Application Approved',
-    date: '2026-01-12',
-    time: '14:00:00',
-    reasonOrNote: 'Operations Officer appointed for Boalia Upazila with Role ID OPS-BOALIA-01',
-    createdAt: '2026-01-12T14:00:00.000Z'
-  },
-  {
-    id: 'AUD-APP-003',
-    superAdminId: FIXED_SUPER_ADMIN_ID,
-    superAdminName: 'Mirza Khatib Uddin',
-    applicationId: 'APP-000003',
-    applicantName: 'রাশেদুল হাসান',
-    appliedPosition: 'Product Delivery Man',
-    action: 'Application Approved',
-    date: '2026-01-15',
-    time: '09:00:00',
-    reasonOrNote: 'Product Delivery Rider verified and onboarded with Role ID DEL-MIRPUR-01',
-    createdAt: '2026-01-15T09:00:00.000Z'
-  }
-];
+const initialSeedApplications: RoleApplication[] = [];
+
+const initialSeedAuditLogs: ApplicationAuditLog[] = [];
 
 const RoleApplicationContext = createContext<RoleApplicationContextType | undefined>(undefined);
 
@@ -417,12 +120,28 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
     return canAccessRoleApplications(currentUser);
   }, [currentUser]);
 
-  // Secure raw applications store
+  // Secure raw applications store (strips confirmed demo IDs if cached locally)
   const [storedApplications, setStoredApplications] = useState<RoleApplication[]>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_APPLICATIONS_KEY);
       if (stored) {
-        return JSON.parse(stored);
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((app) => !CONFIRMED_DEMO_APP_IDS.has(app?.id || app?.applicationId))
+            .map((app) => {
+              const rawType = String(app?.roleType || '').toLowerCase();
+              const normalizedType: ApplicationRoleType =
+                rawType === 'divisional_admin'
+                  ? 'divisional_admin'
+                  : rawType === 'admin' || rawType === 'district_admin'
+                  ? 'district_admin'
+                  : rawType === 'operational_officer' || rawType === 'operations_officer' || rawType === 'upazila_admin'
+                  ? 'upazila_admin'
+                  : 'delivery_rider';
+              return { ...app, roleType: normalizedType };
+            });
+        }
       }
     } catch (e) {
       console.error('Failed to load applications from localStorage', e);
@@ -435,7 +154,10 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
     try {
       const stored = localStorage.getItem(STORAGE_APP_AUDIT_LOGS_KEY);
       if (stored) {
-        return JSON.parse(stored);
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((log) => !CONFIRMED_DEMO_APP_IDS.has(log?.applicationId));
+        }
       }
     } catch (e) {
       console.error('Failed to load audit logs from localStorage', e);
@@ -510,10 +232,10 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
 
     const cleanDistrict = districtName.trim().toLowerCase();
 
-    // 1. Find active Admin in allUsers
+    // 1. Find active District Admin in allUsers
     const activeAdmin = allUsers.find((u) => {
       const isActive = u.accountStatus === 'active';
-      const hasAdminRole = u.roles?.includes('admin') || u.primaryRole === 'admin';
+      const hasAdminRole = u.roles?.includes('district_admin') || u.primaryRole === 'district_admin';
       const userDistrict = (u.mandatoryAddress?.district || '').trim().toLowerCase();
       return isActive && hasAdminRole && userDistrict === cleanDistrict;
     });
@@ -521,7 +243,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
     // 2. Count pending applications for this district
     const pendingCount = storedApplications.filter(
       (app) =>
-        app.roleType === 'admin' &&
+        app.roleType === 'district_admin' &&
         (app.status.toLowerCase() === 'pending' || app.status.toLowerCase() === 'under_review' || app.status.toLowerCase() === 'under review') &&
         (app.district || '').trim().toLowerCase() === cleanDistrict
     ).length;
@@ -552,7 +274,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
 
     const activeOfficer = allUsers.find((u) => {
       const isActive = u.accountStatus === 'active';
-      const hasOpsRole = u.roles?.includes('operations_partner') || u.primaryRole === 'operations_partner';
+      const hasOpsRole = u.roles?.includes('upazila_admin') || u.primaryRole === 'upazila_admin';
       const userUpazila = (u.mandatoryAddress?.upazila || '').trim().toLowerCase();
       const userDistrict = (u.mandatoryAddress?.district || '').trim().toLowerCase();
       return isActive && hasOpsRole && userUpazila === cleanUpazila && (!cleanDistrict || userDistrict === cleanDistrict);
@@ -560,7 +282,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
 
     const pendingCount = storedApplications.filter(
       (app) =>
-        app.roleType === 'operational_officer' &&
+        app.roleType === 'upazila_admin' &&
         (app.status.toLowerCase() === 'pending' || app.status.toLowerCase() === 'under_review' || app.status.toLowerCase() === 'under review') &&
         (app.upazila || '').trim().toLowerCase() === cleanUpazila
     ).length;
@@ -570,14 +292,14 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
         isVacant: false,
         activeOfficer,
         pendingCount,
-        message: `${upazilaName} উপজেলায় ইতোমধ্যে একজন অনুমোদিত ও সক্রিয় অপারেশনাল অফিসার (${activeOfficer.fullName} - আইডি: ${activeOfficer.permanentMemberId || activeOfficer.id}) দায়িত্ব পালন করছেন। নতুন অফিসারের জন্য আসনটি বর্তমানে খালি নেই।`
+        message: `${upazilaName} উপজেলায় ইতোমধ্যে একজন অনুমোদিত ও সক্রিয় উপজেলা অ্যাডমিন / অপারেশনাল অফিসার (${activeOfficer.fullName} - আইডি: ${activeOfficer.permanentMemberId || activeOfficer.id}) দায়িত্ব পালন করছেন। নতুন অফিসারের জন্য আসনটি বর্তমানে খালি নেই।`
       };
     }
 
     return {
       isVacant: true,
       pendingCount,
-      message: `${upazilaName} উপজেলায় অপারেশনাল অফিসারের পদটি বর্তমানে খালি (Vacant) রয়েছে। আবেদন গ্রহণ করা হচ্ছে।`
+      message: `${upazilaName} উপজেলায় উপজেলা অ্যাডমিন / অপারেশনাল অফিসারের পদটি বর্তমানে খালি (Vacant) রয়েছে। আবেদন গ্রহণ করা হচ্ছে।`
     };
   };
 
@@ -599,7 +321,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
     }).length;
 
     const pendingCount = storedApplications.filter((app) => {
-      if (app.roleType !== 'delivery_man') return false;
+      if (app.roleType !== 'delivery_rider') return false;
       const st = app.status.toLowerCase();
       if (st !== 'pending' && st !== 'under_review' && st !== 'under review') return false;
       if (cleanUpazila) {
@@ -620,7 +342,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
   ): Promise<{ success: boolean; application?: RoleApplication; trackingNumber?: string; message: string }> => {
     try {
       // 1. Validation for Role Rules & Area Availability
-      if (data.roleType === 'admin') {
+      if (data.roleType === 'district_admin') {
         const vacancy = checkDistrictAdminVacancy(data.district);
         if (!vacancy.isVacant) {
           return {
@@ -628,15 +350,15 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
             message: `আবেদন ব্যর্থ: ${data.district} জেলায় ইতোমধ্যে একজন সক্রিয় জেলা অ্যাডমিন নিয়োজিত রয়েছেন। এক জেলায় একাধিক জেলা অ্যাডমিন নিযুক্ত করা সম্ভব নয়।`
           };
         }
-      } else if (data.roleType === 'operational_officer') {
+      } else if (data.roleType === 'upazila_admin') {
         if (!data.upazila) {
-          return { success: false, message: 'অপারেশনাল অফিসার আবেদনের জন্য উপজেলা নির্বাচন আবশ্যক।' };
+          return { success: false, message: 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার আবেদনের জন্য উপজেলা নির্বাচন আবশ্যক।' };
         }
         const vacancy = checkUpazilaOfficerVacancy(data.district, data.upazila);
         if (!vacancy.isVacant) {
           return {
             success: false,
-            message: `আবেদন ব্যর্থ: ${data.upazila} উপজেলায় ইতোমধ্যে একজন সক্রিয় অপারেশনাল অফিসার নিয়োজিত রয়েছেন। এক উপজেলায় একাধিক অফিসার নিযুক্ত করা সম্ভব নয়।`
+            message: `আবেদন ব্যর্থ: ${data.upazila} উপজেলায় ইতোমধ্যে একজন সক্রিয় উপজেলা অ্যাডমিন / অপারেশনাল অফিসার নিয়োজিত রয়েছেন। এক উপজেলায় একাধিক অফিসার নিযুক্ত করা সম্ভব নয়।`
           };
         }
       }
@@ -659,21 +381,25 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
 
       // 3. Generate IDs
       const prefix =
-        data.roleType === 'admin'
-          ? 'APP-ADM'
-          : data.roleType === 'operational_officer'
-          ? 'APP-OPS'
-          : 'APP-DEL';
+        data.roleType === 'divisional_admin'
+          ? 'APP-DIV'
+          : data.roleType === 'district_admin'
+          ? 'APP-DTA'
+          : data.roleType === 'upazila_admin'
+          ? 'APP-UPZ'
+          : 'APP-RDR';
       const timestampPart = Date.now().toString().slice(-6);
       const trackingNumber = `${prefix}-${timestampPart}`;
       const applicationId = `APP-${String(storedApplications.length + 101).padStart(6, '0')}`;
 
       const appliedPosition =
-        data.roleType === 'admin'
-          ? 'Admin'
-          : data.roleType === 'operational_officer'
-          ? 'Operations Officer'
-          : 'Product Delivery Man';
+        data.roleType === 'divisional_admin'
+          ? 'Divisional Admin'
+          : data.roleType === 'district_admin'
+          ? 'District Admin'
+          : data.roleType === 'upazila_admin'
+          ? 'Upazila Admin / Operational Officer'
+          : 'Delivery Rider';
 
       const nowIso = new Date().toISOString();
 
@@ -725,11 +451,13 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
       addToast({
         title: 'আবেদন সফলভাবে জমা হয়েছে!',
         message: `আপনার ${
-          data.roleType === 'admin'
+          data.roleType === 'divisional_admin'
+            ? 'বিভাগীয় অ্যাডমিন'
+            : data.roleType === 'district_admin'
             ? 'জেলা অ্যাডমিন'
-            : data.roleType === 'operational_officer'
-            ? 'উপজেলা অপারেশনাল অফিসার'
-            : 'প্রোডাক্ট ডেলিভারি ম্যান'
+            : data.roleType === 'upazila_admin'
+            ? 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার'
+            : 'ডেলিভারি রাইডার'
         } আবেদন গৃহীত হয়েছে। ট্র্যাকিং আইডি: ${trackingNumber}`,
         type: 'success'
       });
@@ -1058,7 +786,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
     if (!app) return { success: false, message: 'আবেদন পাওয়া যায়নি।' };
 
     // 1. Re-verify area quota rules at the moment of approval
-    if (app.roleType === 'admin') {
+    if (app.roleType === 'district_admin') {
       const vacancy = checkDistrictAdminVacancy(app.district);
       if (!vacancy.isVacant && vacancy.activeAdmin?.id !== app.assignedUserId) {
         return {
@@ -1066,29 +794,33 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
           message: `অনুমোদন ব্যর্থ: ${app.district} জেলায় ইতোমধ্যে একজন সক্রিয় জেলা অ্যাডমিন নিযুক্ত রয়েছেন (${vacancy.activeAdmin?.fullName})। প্রথমে বর্তমান অ্যাডমিনকে প্রত্যাহার/স্থগিত করুন।`
         };
       }
-    } else if (app.roleType === 'operational_officer') {
+    } else if (app.roleType === 'upazila_admin') {
       if (!app.upazila) return { success: false, message: 'উপজেলা তথ্য অনুপস্থিত।' };
       const vacancy = checkUpazilaOfficerVacancy(app.district, app.upazila);
       if (!vacancy.isVacant && vacancy.activeOfficer?.id !== app.assignedUserId) {
         return {
           success: false,
-          message: `অনুমোদন ব্যর্থ: ${app.upazila} উপজেলায় ইতোমধ্যে একজন সক্রিয় অপারেশনাল অফিসার নিযুক্ত রয়েছেন (${vacancy.activeOfficer?.fullName})। প্রথমে বর্তমান অফিসারকে প্রত্যাহার/স্থগিত করুন।`
+          message: `অনুমোদন ব্যর্থ: ${app.upazila} উপজেলায় ইতোমধ্যে একজন সক্রিয় উপজেলা অ্যাডমিন / অপারেশনাল অফিসার নিযুক্ত রয়েছেন (${vacancy.activeOfficer?.fullName})। প্রথমে বর্তমান অফিসারকে প্রত্যাহার/স্থগিত করুন।`
         };
       }
     }
 
-    // 2. Generate appropriate Unique Role ID
+    // 2. Generate appropriate Unique Role ID using strictly the 10 approved roles
     let roleUniqueId = '';
     let targetRole: UserRole = 'customer';
 
-    if (app.roleType === 'admin') {
-      targetRole = 'admin';
+    if (app.roleType === 'divisional_admin') {
+      targetRole = 'divisional_admin';
+      const divCode = (app.division || 'DIV').replace(/\s+/g, '').slice(0, 4).toUpperCase();
+      roleUniqueId = `DIV-${divCode}-${Date.now().toString().slice(-4)}`;
+    } else if (app.roleType === 'district_admin') {
+      targetRole = 'district_admin';
       const districtCode = app.district.replace(/\s+/g, '').slice(0, 4).toUpperCase();
-      roleUniqueId = `ADM-${districtCode}-${Date.now().toString().slice(-4)}`;
-    } else if (app.roleType === 'operational_officer') {
-      targetRole = 'operations_partner';
+      roleUniqueId = `DTA-${districtCode}-${Date.now().toString().slice(-4)}`;
+    } else if (app.roleType === 'upazila_admin') {
+      targetRole = 'upazila_admin';
       const upazilaCode = (app.upazila || 'UPZ').replace(/\s+/g, '').slice(0, 4).toUpperCase();
-      roleUniqueId = `OPS-${upazilaCode}-${Date.now().toString().slice(-4)}`;
+      roleUniqueId = `UPZ-${upazilaCode}-${Date.now().toString().slice(-4)}`;
     } else {
       targetRole = 'delivery_rider';
       roleUniqueId = `DEL-${Date.now().toString().slice(-6)}`;
@@ -1096,19 +828,21 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
 
     // 3. Find or Create User
     const cleanMobile = app.mobileNumber.trim().replace(/\D/g, '');
-    let existingUser = allUsers.find(
+    const existingUser = allUsers.find(
       (u) => u.mobileNumber.trim().replace(/\D/g, '') === cleanMobile
     );
 
-    let resultingUserId = existingUser?.id || `usr-${targetRole.replace('_', '-')}-${Date.now().toString().slice(-5)}`;
+    const resultingUserId = existingUser?.id || `usr-${targetRole.replace('_', '-')}-${Date.now().toString().slice(-5)}`;
 
     const effectiveAddress: ServiceAddress = {
       id: `addr-role-${Date.now()}`,
       userId: resultingUserId,
       title: `${
-        app.roleType === 'admin'
+        app.roleType === 'divisional_admin'
+          ? 'বিভাগীয় অ্যাডমিন কার্যালয়'
+          : app.roleType === 'district_admin'
           ? 'জেলা অ্যাডমিন কার্যনির্বাহী কার্যালয়'
-          : app.roleType === 'operational_officer'
+          : app.roleType === 'upazila_admin'
           ? 'উপজেলা অপারেশনাল অফিস'
           : 'ডেলিভারি সার্ভিস এরিয়া'
       }`,
@@ -1137,6 +871,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
         verificationStatus: 'verified',
         primaryRole: targetRole,
         roles: updatedRoles,
+        finalRole: targetRole,
         permanentMemberId: existingUser.permanentMemberId || roleUniqueId,
         mandatoryAddress: effectiveAddress,
         vehicleType: app.vehicleType || existingUser.vehicleType,
@@ -1146,7 +881,7 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
       };
 
       try {
-        updateUserByAdmin(existingUser.id, updatedUser, effectiveAddress);
+        await updateUserByAdmin(existingUser.id, updatedUser, effectiveAddress);
       } catch (e) {
         console.warn('updateUserByAdmin fallback', e);
       }
@@ -1166,7 +901,8 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
           fullServiceAddress: app.fullAddress || `${app.district}, ${app.division}`,
           vehicleType: app.vehicleType,
           vehicleRegNumber: app.vehicleRegNumber,
-          drivingLicenseNumber: app.drivingLicenseNumber
+          drivingLicenseNumber: app.drivingLicenseNumber,
+          preserveCurrentSession: true
         });
       } catch (e) {
         console.warn('registerUser fallback', e);
@@ -1218,11 +954,13 @@ export const RoleApplicationProvider: React.FC<{ children: React.ReactNode }> = 
     addToast({
       title: 'আবেদন অনুমোদিত হয়েছে!',
       message: `${app.fullName}-কে ${
-        app.roleType === 'admin'
+        app.roleType === 'divisional_admin'
+          ? 'বিভাগীয় অ্যাডমিন'
+          : app.roleType === 'district_admin'
           ? 'জেলা অ্যাডমিন'
-          : app.roleType === 'operational_officer'
-          ? 'অপারেশনাল অফিসার'
-          : 'প্রোডাক্ট ডেলিভারি ম্যান'
+          : app.roleType === 'upazila_admin'
+          ? 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার'
+          : 'ডেলিভারি রাইডার'
       } হিসেবে অনুমোদন দেওয়া হয়েছে (আইডি: ${roleUniqueId})।`,
       type: 'success'
     });

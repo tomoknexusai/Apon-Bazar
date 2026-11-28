@@ -25,6 +25,11 @@ const createInvoiceDomTemplate = (order: Order, explicitSettings?: Partial<Syste
   const websiteUrl = (settings.websiteUrl || '').trim();
   const companyAddress = (settings.companyAddress || '').trim();
   const invoiceNote = (settings.invoiceDisplayInfo || '').trim();
+  const rawLogo = (settings.companyLogoUrl || '').trim();
+  const logoSrc =
+    !rawLogo || rawLogo === '/apon-bazar-logo.png' || rawLogo === '/logo.png'
+      ? '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png'
+      : rawLogo;
   const contactLine = [hotline, supportEmail, websiteUrl].filter(Boolean).join(' • ');
   const container = document.createElement('div');
   container.id = `temp-invoice-render-${order.id}`;
@@ -51,13 +56,14 @@ const createInvoiceDomTemplate = (order: Order, explicitSettings?: Partial<Syste
     : new Date().toLocaleDateString('en-US');
 
   const items = order.items || [];
-  const mrpSubtotal = order.mrpTotal || order.subtotal || items.reduce((s, i) => s + (i.unitPrice * i.quantity), 0);
-  const shipping = order.shippingCharge ?? 60;
-  const vat = order.tax ?? Math.round(mrpSubtotal * 0.05);
+  const sellingSubtotal = order.subtotal ?? order.mrpTotal ?? items.reduce((s, i) => s + (i.totalPrice ?? (i.unitPrice * i.quantity)), 0);
+  const shipping = order.shippingCharge ?? 50;
+  const vat = order.tax ?? order.totalVatTax ?? 0;
+  const isExcludedVat = order.taxMode === 'excluded';
   const couponDiscount = order.couponDiscount || (order.discountAmount ?? 0);
   const payCharge = order.paymentCharge || 0;
   const totalTp = formatTP(order.totalPvEarned ?? order.pvEarned);
-  const grandTotal = order.grandTotal || (mrpSubtotal - couponDiscount + shipping + vat + payCharge);
+  const grandTotal = order.grandTotal ?? (sellingSubtotal + shipping + (isExcludedVat ? vat : 0) + payCharge - couponDiscount);
 
   const fullAddress = order.shippingAddress?.fullServiceAddress || 
     [
@@ -95,20 +101,23 @@ const createInvoiceDomTemplate = (order: Order, explicitSettings?: Partial<Syste
     <div style="width: 100%; box-sizing: border-box;">
       <!-- Header Banner -->
       <div style="background: linear-gradient(135deg, #059669 0%, #047857 50%, #065f46 100%); color: #ffffff; padding: 22px 26px; border-radius: 12px; margin-bottom: 22px; display: flex; justify-content: space-between; align-items: center;">
-        <div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-size: 22px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase;">${companyEn} (${companyBn})</span>
+        <div style="display: flex; align-items: center; gap: 14px;">
+          <img src="${logoSrc}" alt="${companyEn}" style="height: 46px; width: auto; border-radius: 8px; object-fit: contain; border: 1px solid rgba(255, 255, 255, 0.25);" />
+          <div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 22px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase;">${companyEn} (${companyBn})</span>
+            </div>
+            <div style="font-size: 11px; color: #a7f3d0; margin-top: 4px; font-weight: 500;">
+              অফিসিয়াল ট্যাক্স ও সেলস ইনভয়েস (Official Tax & Sales Invoice)
+            </div>
+            ${(companyAddress || invoiceNote) ? `
+            <div style="font-size: 10px; color: #d1fae5; margin-top: 2px;">
+              ${[companyAddress, invoiceNote].filter(Boolean).join(' • ')}
+            </div>` : `
+            <div style="font-size: 10px; color: #d1fae5; margin-top: 2px;">
+              National E-Commerce & Automated Location-Routed Logistics Network
+            </div>`}
           </div>
-          <div style="font-size: 11px; color: #a7f3d0; margin-top: 4px; font-weight: 500;">
-            অফিসিয়াল ট্যাক্স ও সেলস ইনভয়েস (Official Tax & Sales Invoice)
-          </div>
-          ${(companyAddress || invoiceNote) ? `
-          <div style="font-size: 10px; color: #d1fae5; margin-top: 2px;">
-            ${[companyAddress, invoiceNote].filter(Boolean).join(' • ')}
-          </div>` : `
-          <div style="font-size: 10px; color: #d1fae5; margin-top: 2px;">
-            National E-Commerce & Automated Location-Routed Logistics Network
-          </div>`}
         </div>
 
         <div style="text-align: right; background: rgba(255, 255, 255, 0.12); padding: 10px 16px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.25);">
@@ -224,24 +233,24 @@ const createInvoiceDomTemplate = (order: Order, explicitSettings?: Partial<Syste
         <!-- Right: Exact Totals Breakdown -->
         <div style="flex: 1; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px 16px; box-sizing: border-box;">
           <div style="display: flex; justify-content: space-between; font-size: 11px; color: #475569; margin-bottom: 6px; font-family: monospace;">
-            <span>MRP Subtotal:</span>
-            <span>৳ ${(mrpSubtotal ?? 0).toLocaleString()}</span>
+            <span>Selling Subtotal:</span>
+            <span>৳ ${(sellingSubtotal ?? 0).toLocaleString()}</span>
           </div>
 
           ${couponDiscount > 0 ? `
             <div style="display: flex; justify-content: space-between; font-size: 11px; color: #dc2626; margin-bottom: 6px; font-weight: 700; font-family: monospace;">
-              <span>Special Discount (2%):</span>
+              <span>Discount / Coupon:</span>
               <span>- ৳ ${(couponDiscount ?? 0).toLocaleString()}</span>
             </div>
           ` : ''}
 
           <div style="display: flex; justify-content: space-between; font-size: 11px; color: #475569; margin-bottom: 6px; font-family: monospace;">
-            <span>${order.deliverySnapshot ? `Delivery (${order.deliverySnapshot.zoneNameBn || order.deliverySnapshot.deliveryZoneName} • ${order.deliverySnapshot.totalWeightDisplay || `${order.deliverySnapshot.totalWeightGrams}g`}):` : 'Delivery Charge:'}</span>
-            <span>৳ ${(shipping ?? 60).toLocaleString()}</span>
+            <span>${order.deliverySnapshot ? `Delivery (${order.deliveryCategory === 'OUT_OF_ZONE' ? 'Out of Zone' : 'Within Zone'} • ${order.deliverySnapshot.zoneNameBn || order.deliverySnapshot.deliveryZoneName} • ${order.deliverySnapshot.totalWeightDisplay || `${order.deliverySnapshot.totalWeightGrams}g`}):` : 'Delivery Charge:'}</span>
+            <span>৳ ${(shipping ?? 50).toLocaleString()}</span>
           </div>
 
           <div style="display: flex; justify-content: space-between; font-size: 11px; color: #475569; margin-bottom: 6px; font-family: monospace;">
-            <span>Govt Tax / VAT (5%):</span>
+            <span>Govt Tax / VAT (${isExcludedVat ? 'Excluded' : 'Included'}):</span>
             <span>৳ ${(vat ?? 0).toLocaleString()}</span>
           </div>
 

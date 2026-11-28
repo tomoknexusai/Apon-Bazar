@@ -10,23 +10,40 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useSystemSettings } from '../../context/SystemSettingsContext';
 import { DashboardHeader } from '../common/DashboardHeader';
 import { UserCheck, FileCheck, Send, MapPin, CheckCircle2, XCircle, BellRing, UserPlus, Shield, ShieldCheck, Settings2, Sparkles, Check, Globe, ToggleLeft, ToggleRight, Building2, ShoppingBag, Truck, Users } from 'lucide-react';
-import { NotificationChannel, UserRole } from '../../types';
+import { useECommerce } from '../../context/ECommerceContext';
+import { DeliveryChargeManagement } from '../admin/DeliveryChargeManagement';
+import { APPROVED_ROLES, FINAL_ROLE_DEFINITIONS, NotificationChannel, UserRole } from '../../types';
 import { BDAddressPicker, BDAddressFields } from '../common/BDAddressPicker';
 import { AdminLocalServiceManager } from '../admin/AdminLocalServiceManager';
 import { MarketDatabaseManager } from '../common/MarketDatabaseManager';
 import { OrderRoutingManagerHub } from '../shop/OrderRoutingManagerHub';
 import { SmsOrderManagementHub } from '../sms/SmsOrderManagementHub';
 import { DailyTrendsWidget } from '../common/DailyTrendsWidget';
-import { Database, LayoutDashboard, Store, MessageSquare, Award, Bot } from 'lucide-react';
+import { Database, LayoutDashboard, Store, MessageSquare, Award, Bot, AlertTriangle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { getRoleVisibleName, normalizeUserRole } from '../../lib/rbac';
 
-export const AdminDashboard: React.FC = () => {
-  const { allUsers, approveKyc, rejectKyc, registerUser } = useAuth();
+interface AdminDashboardProps {
+  scopedRole?: 'divisional_admin' | 'district_admin' | 'hr_officer';
+}
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({ scopedRole }) => {
+  const { currentUser, allUsers, approveKyc, rejectKyc, registerUser } = useAuth();
+  const { orders } = useECommerce();
   const { sendNotification } = useNotifications();
   const { language, t } = useLanguage();
   const { isPilotMode, setPilotMode, togglePilotMode, pilotArea } = useSystemSettings();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'orders_routing' | 'sms_ai_hub' | 'pilot_settings' | 'address_db' | 'markets_db'>('overview');
+  const resolvedScopedRole: 'divisional_admin' | 'district_admin' | 'hr_officer' =
+    scopedRole ||
+    (normalizeUserRole(currentUser?.primaryRole) === 'hr_officer'
+      ? 'hr_officer'
+      : normalizeUserRole(currentUser?.primaryRole) === 'divisional_admin'
+      ? 'divisional_admin'
+      : 'district_admin');
+  const isHrOfficer = resolvedScopedRole === 'hr_officer';
+
+  const [activeTab, setActiveTab] = useState<'overview' | 'orders_routing' | 'delivery_rates' | 'sms_ai_hub' | 'pilot_settings' | 'address_db' | 'markets_db'>('overview');
 
   // Broadcast state
   const [broadcastTitle, setBroadcastTitle] = useState('');
@@ -113,8 +130,14 @@ export const AdminDashboard: React.FC = () => {
     <div className="space-y-6">
       {/* Universal Dashboard Header */}
       <DashboardHeader
-        title={t('adminTitle')}
-        subtitle={`${t('operationalCommand')} — ${language === 'bn' ? 'কেওয়াইসি ভেরিফিকেশন, ইউজার ক্রিয়েশন ও এড্রেস ডাটাবেজ হাব' : 'KYC verification, user creation & address database hub'}`}
+        title={getRoleVisibleName(resolvedScopedRole, language)}
+        subtitle={
+          isHrOfficer
+            ? language === 'bn'
+              ? 'এইচআর ও স্টাফ অনবোর্ডিং, কেওয়াইসি যাচাই ও অভ্যন্তরীণ নোটিফিকেশন পোর্টাল'
+              : 'HR & staff onboarding, KYC verification & internal notice hub'
+            : `${t('operationalCommand')} — ${language === 'bn' ? 'কেওয়াইসি ভেরিফিকেশন, ইউজার ক্রিয়েশন ও এড্রেস ডাটাবেজ হাব' : 'KYC verification, user creation & address database hub'}`
+        }
         icon={<UserCheck className="w-6 h-6 text-emerald-300" />}
       />
 
@@ -135,70 +158,84 @@ export const AdminDashboard: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('overview')}
-          className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
+          className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
             activeTab === 'overview'
               ? 'bg-emerald-600 text-white shadow-xs'
               : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
           }`}
         >
           <LayoutDashboard className="w-4 h-4" />
-          <span>ওভারভিউ & কেওয়াইসি (Overview & KYC)</span>
+          <span>{isHrOfficer ? 'এইচআর ওভারভিউ ও কেওয়াইসি (HR Overview & KYC)' : 'ওভারভিউ & কেওয়াইসি (Overview & KYC)'}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('orders_routing')}
-          className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
-            activeTab === 'orders_routing'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
-          }`}
-        >
-          <ShoppingBag className="w-4 h-4 text-emerald-300" />
-          <span>অল বাংলাদেশ অর্ডার রাউটিং (Order Routing Hub)</span>
-        </button>
+        {!isHrOfficer && (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveTab('orders_routing')}
+              className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'orders_routing'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
+              }`}
+            >
+              <ShoppingBag className="w-4 h-4 text-emerald-300" />
+              <span>অর্ডার রাউটিং হাব (Order Routing Hub)</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('pilot_settings')}
-          className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
-            activeTab === 'pilot_settings'
-              ? 'bg-emerald-600 text-white shadow-xs font-black'
-              : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800'
-          }`}
-        >
-          <Sparkles className="w-4 h-4 text-emerald-400 animate-pulse" />
-          <span>পাইলট মোড সেটিংস (Pilot Mode Settings)</span>
-          <span className={`text-[10px] font-mono font-black px-1.5 py-0.2 rounded-full ${isPilotMode ? 'bg-emerald-200 text-emerald-950' : 'bg-neutral-200 text-neutral-700'}`}>
-            {isPilotMode ? 'ON' : 'OFF'}
-          </span>
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('delivery_rates')}
+              className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'delivery_rates'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
+              }`}
+            >
+              <Truck className="w-4 h-4" />
+              <span>ডেলিভারি রেট ও জোন পলিসি (Delivery Rates)</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('address_db')}
-          className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
-            activeTab === 'address_db'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
-          }`}
-        >
-          <Database className="w-4 h-4 text-emerald-300" />
-          <span>এড্রেস ডাটাবেজ (Level 2 Address DB)</span>
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('pilot_settings')}
+              className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'pilot_settings'
+                  ? 'bg-emerald-600 text-white shadow-xs font-black'
+                  : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800'
+              }`}
+            >
+              <Sparkles className="w-4 h-4 text-emerald-500" />
+              <span>পাইলট মোড ({isPilotMode ? 'ON' : 'OFF'})</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('markets_db')}
-          className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap ${
-            activeTab === 'markets_db'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
-          }`}
-        >
-          <Store className="w-4 h-4 text-emerald-300" />
-          <span>মার্কেট / বাজার ডাটাবেজ (Market Database)</span>
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('address_db')}
+              className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'address_db'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
+              }`}
+            >
+              <Database className="w-4 h-4 text-emerald-300" />
+              <span>এড্রেস ডাটাবেজ (Level 2 Address DB)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('markets_db')}
+              className={`px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'markets_db'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
+              }`}
+            >
+              <Store className="w-4 h-4 text-emerald-300" />
+              <span>মার্কেট / বাজার ডাটাবেজ (Market Database)</span>
+            </button>
+          </>
+        )}
       </div>
 
       <AnimatePresence mode="wait">
@@ -209,29 +246,25 @@ export const AdminDashboard: React.FC = () => {
           exit={{ opacity: 0, y: -8 }}
           transition={{ duration: 0.2 }}
         >
-          {activeTab === 'orders_routing' && (
-            <OrderRoutingManagerHub role="admin" title="এডমিন অল বাংলাদেশ রাউটিং মনিটরিং পোর্টাল" />
-          )}
-
-          {activeTab === 'pilot_settings' ? (
+          {!isHrOfficer && activeTab === 'orders_routing' ? (
+            <OrderRoutingManagerHub role={resolvedScopedRole} title="আঞ্চলিক অর্ডার রাউটিং মনিটরিং পোর্টাল" />
+          ) : !isHrOfficer && activeTab === 'delivery_rates' ? (
+            <DeliveryChargeManagement />
+          ) : !isHrOfficer && activeTab === 'pilot_settings' ? (
         <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-3xl p-6 sm:p-8 shadow-xl space-y-6">
           {/* Pilot Mode Status Bar */}
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-amber-500/10 border border-amber-500/30">
             <div className="flex items-start gap-3">
               <div className="p-3 bg-amber-500 text-white rounded-2xl shadow-lg shrink-0">
-                <Sparkles className="w-6 h-6 animate-spin" />
+                <Sparkles className="w-6 h-6" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-black text-neutral-900 dark:text-white">
                     {language === 'bn' ? 'সিস্টেম পাইলট মোড কন্ট্রোল হাব' : 'System Pilot Mode Control Hub'}
                   </h2>
-                  <span className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-black ${
-                    isPilotMode
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300'
-                  }`}>
-                    {isPilotMode ? 'PILOT MODE: ON' : 'PILOT MODE: OFF'}
+                  <span className="text-xs font-mono font-bold text-amber-700 dark:text-amber-300">
+                    · {isPilotMode ? 'PILOT MODE: ON' : 'PILOT MODE: OFF'}
                   </span>
                 </div>
                 <p className="text-xs text-neutral-600 dark:text-neutral-300 mt-1">
@@ -308,36 +341,30 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* Permitted Roles during Pilot Mode */}
+          {/* Permitted 10 Approved Roles */}
           <div className="space-y-3">
             <h3 className="font-black text-neutral-900 dark:text-white text-sm flex items-center gap-2">
               <Users className="w-4 h-4 text-indigo-500" />
               <span>
                 {language === 'bn'
-                  ? 'পাইলট মোডে অনুমোদিত ৮টি ইউজার রোল'
-                  : '8 Permitted Operational Roles in Pilot Mode'}
+                  ? 'অনুমোদিত ১২টি ইউজার রোল (12 Approved Platform Roles)'
+                  : '12 Approved Platform Operational Roles'}
               </span>
             </h3>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-              {[
-                { role: 'Customer', nameBn: 'কাস্টমার', icon: <Users className="w-3.5 h-3.5 text-blue-500" /> },
-                { role: 'Network Marketing Member', nameBn: 'নেটওয়ার্ক মেম্বার', icon: <Globe className="w-3.5 h-3.5 text-teal-500" /> },
-                { role: 'Dealer', nameBn: 'ডিলার', icon: <Building2 className="w-3.5 h-3.5 text-emerald-500" /> },
-                { role: 'Vendor', nameBn: 'ভেন্ডর', icon: <ShoppingBag className="w-3.5 h-3.5 text-orange-500" /> },
-                { role: 'Company Partner', nameBn: 'কোম্পানি পার্টনার', icon: <Shield className="w-3.5 h-3.5 text-purple-500" /> },
-                { role: 'Operations Partner', nameBn: 'অপারেশনস পার্টনার', icon: <Settings2 className="w-3.5 h-3.5 text-amber-500" /> },
-                { role: 'Delivery Partner', nameBn: 'ডেলিভারি ম্যান', icon: <Truck className="w-3.5 h-3.5 text-sky-500" /> },
-                { role: 'Admin', nameBn: 'অ্যাডমিন', icon: <ShieldCheck className="w-3.5 h-3.5 text-rose-500" /> },
-              ].map((r, idx) => (
-                <div key={r?.role || idx} className="p-3 bg-neutral-50 dark:bg-neutral-800/80 rounded-xl border border-neutral-200 dark:border-neutral-700/80 flex items-center gap-2 font-bold text-neutral-900 dark:text-white">
-                  {r?.icon}
-                  <div>
-                    <span className="block text-xs">{r?.nameBn}</span>
-                    <span className="text-[10px] font-normal text-neutral-500">{r?.role}</span>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              {APPROVED_ROLES.map((roleKey) => {
+                const def = FINAL_ROLE_DEFINITIONS[roleKey];
+                return (
+                  <div key={roleKey} className="p-3 bg-neutral-50 dark:bg-neutral-800/80 rounded-xl border border-neutral-200 dark:border-neutral-700/80 flex items-center gap-2 font-bold text-neutral-900 dark:text-white">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="block text-xs truncate">{def.nameBn}</span>
+                      <span className="text-[10px] font-normal text-neutral-500 truncate block">{def.nameEn}</span>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -388,14 +415,121 @@ export const AdminDashboard: React.FC = () => {
             </ul>
           </div>
         </div>
-      ) : activeTab === 'address_db' ? (
+      ) : !isHrOfficer && activeTab === 'address_db' ? (
         <AdminLocalServiceManager />
-      ) : activeTab === 'markets_db' ? (
-        <MarketDatabaseManager userRole="admin" />
+      ) : !isHrOfficer && activeTab === 'markets_db' ? (
+        <MarketDatabaseManager userRole={resolvedScopedRole} />
       ) : (
         <>
           {/* Daily Sales & Registration Trends Recharts Widget */}
           <DailyTrendsWidget />
+
+          {/* Zone Delivery & Out-of-Zone Rider Routing Monitor */}
+          {(() => {
+            const withinOrdersCount = orders.filter(
+              (o) => (o.deliveryCategory || o.deliverySnapshot?.deliveryCategory) !== 'OUT_OF_ZONE'
+            ).length;
+            const outOfZoneOrders = orders.filter(
+              (o) => o.outOfZoneDeliveryRequest || (o.deliveryCategory || o.deliverySnapshot?.deliveryCategory) === 'OUT_OF_ZONE'
+            );
+            const pendingOfficerApproval = outOfZoneOrders.filter(
+              (o) => o.outOfZoneDeliveryRequest?.status === 'pending_officer_approval'
+            );
+            const pendingCustomerConsent = outOfZoneOrders.filter(
+              (o) => o.outOfZoneDeliveryRequest?.status === 'approved_pending_customer_consent'
+            );
+            const pendingNoRider = orders.filter(
+              (o) =>
+                o.outOfZoneDeliveryRequest?.status === 'pending_no_rider' ||
+                (!o.assignedDeliveryRiderId && o.logistics?.riderFound === false)
+            );
+
+            return (
+              <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-6 shadow-xs space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                  <div>
+                    <h3 className="font-bold text-neutral-900 dark:text-white text-base flex items-center gap-2">
+                      <Truck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                      <span>জোন ডেলিভারি ও আউট-অব-জোন রাইডার মনিটর</span>
+                    </h3>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      সকল জোনের Within-Zone ও Out-of-Zone অনুমোদন এবং রাইডার সংকট অবস্থা
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('delivery_rates')}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg transition whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    রেট ও পলিসি ম্যানেজ করুন
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3.5 bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 rounded-xl">
+                    <span className="text-neutral-500 block font-medium">Within-Zone অর্ডার</span>
+                    <span className="text-xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums mt-1 block">
+                      {withinOrdersCount}
+                    </span>
+                  </div>
+                  <div className="p-3.5 bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 rounded-xl">
+                    <span className="text-neutral-500 block font-medium">অফিসার অনুমোদন অপেক্ষমাণ</span>
+                    <span className="text-xl font-black text-amber-700 dark:text-amber-400 font-mono tabular-nums mt-1 block">
+                      {pendingOfficerApproval.length}
+                    </span>
+                  </div>
+                  <div className="p-3.5 bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 rounded-xl">
+                    <span className="text-neutral-500 block font-medium">গ্রাহক সম্মতি অপেক্ষমাণ</span>
+                    <span className="text-xl font-black text-indigo-700 dark:text-indigo-400 font-mono tabular-nums mt-1 block">
+                      {pendingCustomerConsent.length}
+                    </span>
+                  </div>
+                  <div className="p-3.5 bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 rounded-xl">
+                    <span className="text-neutral-500 block font-medium">রাইডার অনুপলব্ধ অ্যালার্ট</span>
+                    <span className="text-xl font-black text-rose-700 dark:text-rose-400 font-mono tabular-nums mt-1 block">
+                      {pendingNoRider.length}
+                    </span>
+                  </div>
+                </div>
+
+                {(pendingOfficerApproval.length > 0 || pendingNoRider.length > 0) && (
+                  <div className="overflow-x-auto border border-neutral-200 dark:border-neutral-800 rounded-xl">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead className="bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-bold border-b border-neutral-200 dark:border-neutral-700">
+                        <tr>
+                          <th className="p-2.5">অর্ডার আইডি</th>
+                          <th className="p-2.5">গ্রাহক জোন</th>
+                          <th className="p-2.5">বিকল্প রাইডার / অবস্থা</th>
+                          <th className="p-2.5 text-right">স্ট্যান্ডার্ড / অতিরিক্ত ফি</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                        {[...pendingOfficerApproval, ...pendingNoRider].slice(0, 6).map((ord) => (
+                          <tr key={ord.id} className="hover:bg-neutral-50 dark:hover:bg-neutral-800/50">
+                            <td className="p-2.5 font-mono font-bold text-neutral-900 dark:text-white">{ord.id}</td>
+                            <td className="p-2.5 text-neutral-700 dark:text-neutral-300">
+                              {ord.zoneSnapshot?.customerZone?.zone_name_bn || ord.shippingAddress?.upazila || 'N/A'}
+                            </td>
+                            <td className="p-2.5 text-neutral-700 dark:text-neutral-300">
+                              {ord.outOfZoneDeliveryRequest?.status === 'pending_officer_approval'
+                                ? `প্রার্থী: ${ord.outOfZoneDeliveryRequest.candidateRiderName} (${ord.outOfZoneDeliveryRequest.candidateRiderZoneName})`
+                                : 'কোনো জোনে ফ্রি রাইডার পাওয়া যায়নি'}
+                            </td>
+                            <td className="p-2.5 text-right font-mono tabular-nums font-bold text-neutral-900 dark:text-white">
+                              ৳{ord.shippingCharge}
+                              {ord.outOfZoneDeliveryRequest && ord.outOfZoneDeliveryRequest.additionalChargeAmount > 0
+                                ? ` (+৳${ord.outOfZoneDeliveryRequest.additionalChargeAmount})`
+                                : ''}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* KYC Verification Queue */}
       <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-6 shadow-xs space-y-4">
@@ -404,7 +538,7 @@ export const AdminDashboard: React.FC = () => {
             <FileCheck className="w-5 h-5" />
             <h3>{t('kycQueue')}</h3>
           </div>
-          <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 rounded-full text-xs font-bold">
+          <span className="text-xs font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300">
             {pendingKycUsers.length} অপেক্ষমাণ
           </span>
         </div>
@@ -471,25 +605,39 @@ export const AdminDashboard: React.FC = () => {
           </div>
 
           <div className="space-y-2 text-xs">
-            {[
-              { division: 'ঢাকা বিভাগ (Dhaka)', count: 4, pct: '66%' },
-              { division: 'চট্টগ্রাম বিভাগ (Chattogram)', count: 1, pct: '17%' },
-              { division: 'রাজশাহী বিভাগ (Rajshahi)', count: 1, pct: '17%' },
-              { division: 'খুলনা / সিলেট / অন্যান্য', count: 0, pct: '0%' }
-            ].map((item, idx) => (
-              <div key={idx} className="space-y-1">
-                <div className="flex justify-between font-medium text-neutral-800 dark:text-neutral-200">
-                  <span>{item.division}</span>
-                  <span>{item.count} ব্যবহারকারী ({item.pct})</span>
-                </div>
-                <div className="w-full bg-neutral-100 dark:bg-neutral-800 h-2 rounded-full overflow-hidden">
-                  <div
-                    className="bg-indigo-600 h-full rounded-full transition-all"
-                    style={{ width: item.pct }}
-                  />
-                </div>
-              </div>
-            ))}
+            {(() => {
+              const totalCount = Math.max(allUsers.length, 1);
+              const divisionsMap = new Map<string, number>();
+              allUsers.forEach((u) => {
+                const div = (u.mandatoryAddress?.division || 'অনির্ধারিত').trim();
+                divisionsMap.set(div, (divisionsMap.get(div) || 0) + 1);
+              });
+              const entries = Array.from(divisionsMap.entries())
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 6);
+              if (entries.length === 0) {
+                return (
+                  <p className="text-neutral-500 py-2">এখনো কোনো নিবন্ধিত ব্যবহারকারী পাওয়া যায়নি।</p>
+                );
+              }
+              return entries.map(([divName, count]) => {
+                const pct = `${Math.round((count / totalCount) * 100)}%`;
+                return (
+                  <div key={divName} className="space-y-1">
+                    <div className="flex justify-between font-medium text-neutral-800 dark:text-neutral-200 tabular-nums">
+                      <span>{divName}</span>
+                      <span>{count} ব্যবহারকারী ({pct})</span>
+                    </div>
+                    <div className="w-full bg-neutral-100 dark:bg-neutral-800 h-2 rounded-full overflow-hidden">
+                      <div
+                        className="bg-indigo-600 h-full rounded-full transition-all"
+                        style={{ width: pct }}
+                      />
+                    </div>
+                  </div>
+                );
+              });
+            })()}
           </div>
         </div>
 
@@ -636,15 +784,16 @@ export const AdminDashboard: React.FC = () => {
                     </label>
                     <select
                       value={newRole}
-                      onChange={(e) => setNewRole(e.target.value as UserRole)}
+                      onChange={(e) => setNewRole(normalizeUserRole(e.target.value))}
                       className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl p-2.5 font-bold text-neutral-900 dark:text-white"
                     >
                       <option value="customer">কাস্টমার (Customer)</option>
-                      <option value="vendor">ভেন্ডর / মার্চেন্ট (Vendor)</option>
-                      <option value="dealer">ডিলার (Dealer)</option>
-                      <option value="operations_partner">অপারেশনস পার্টনার (Hub)</option>
-                      <option value="delivery_rider">ডেলিভারি রাইডার (Rider)</option>
-                      <option value="admin">সিস্টেম অ্যাডমিন (Admin)</option>
+                      <option value="networker">নেটওয়ার্কার (Networker)</option>
+                      <option value="seller">সেলার / ডিলার / শপ (Seller)</option>
+                      <option value="delivery_rider">ডেলিভারি রাইডার (Delivery Rider)</option>
+                      <option value="upazila_admin">উপজেলা এডমিন / অপারেশনাল অফিসার (Upazila Admin)</option>
+                      {!isHrOfficer && <option value="district_admin">জেলা এডমিন (District Admin)</option>}
+                      <option value="hr_officer">এইচআর অফিসার (HR Officer)</option>
                     </select>
                   </div>
                 </div>

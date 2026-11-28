@@ -82,7 +82,7 @@ function injectSchemaJsonLd(
   const companyEn = (companySettings?.companyName || 'APON BAZAR').trim();
   const companyBn = (companySettings?.companyNameBn || 'আপন বাজার').trim();
   const siteUrl = (companySettings?.websiteUrl || '').trim() || window.location.origin;
-  const logoRaw = (companySettings?.companyLogoUrl || '/apon-bazar-logo.png').trim();
+  const logoRaw = (companySettings?.companyLogoUrl || '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png').trim();
   const logoUrl = logoRaw.startsWith('http') || logoRaw.startsWith('data:')
     ? logoRaw
     : `${window.location.origin}${logoRaw.startsWith('/') ? '' : '/'}${logoRaw}`;

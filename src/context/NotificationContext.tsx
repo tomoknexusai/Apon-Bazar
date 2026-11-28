@@ -79,6 +79,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const newNotif: NotificationItem = {
       id: uniqueId,
       userId,
+      targetRole: metadata?.targetRole,
+      targetZoneId: metadata?.targetZoneId,
+      orderId: metadata?.orderId,
+      category: metadata?.category,
       title,
       message,
       channel,

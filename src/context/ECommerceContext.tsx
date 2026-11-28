@@ -34,7 +34,10 @@ import {
   OrderDeliverySnapshot,
   ReassignmentReason,
   ReassignmentHistoryItem,
-  OperationOfficeSummary
+  OperationOfficeSummary,
+  OutOfZoneDeliveryRequest,
+  AssignmentLock,
+  ZoneRoutingAuditEntry
 } from '../types';
 import {
   initialCategories,
@@ -47,6 +50,8 @@ import {
 import {
   calculateProductPricing,
   calculatePaymentCharge,
+  calculateCheckoutOrderTotals,
+  getStoredPaymentCharges,
   getStoredDiscountSettings,
   saveStoredDiscountSettings,
   resolveApplicableDiscount,
@@ -72,14 +77,25 @@ import {
   createOrderItemVatSnapshot,
   round2
 } from '../lib/vatPricingEngine';
-import { resolveCompleteLogistics, resolveNearestRider } from '../services/RiderAssignmentService';
-import { isImmutableSuperAdmin } from '../lib/rbac';
+import {
+  resolveCompleteLogistics,
+  resolveNearestRider,
+  resolveZoneOrderRouting,
+  ZoneOrderRoutingResult
+} from '../services/RiderAssignmentService';
+import { isImmutableSuperAdmin, normalizeUserRole, canApproveOperationalRouting } from '../lib/rbac';
 import {
   createOrderZoneSnapshot,
   getZoneByUpazila,
   getZoneForDealer,
-  getZoneById
+  getZoneById,
+  isSameZone,
+  resolveStrictUserZone
 } from '../services/DeliveryZoneService';
+import {
+  getProductZoneDealer,
+  resolveProductPrimaryZoneId
+} from '../services/DealerInventoryService';
 import { getOperationOfficeSummary } from '../services/OperationOfficeService';
 import { useAuth } from './AuthContext';
 import { useNotifications } from './NotificationContext';
@@ -169,6 +185,9 @@ interface ECommerceContextType {
   riderAcceptOrder: (orderId: string) => { success: boolean; message: string };
   riderRejectOrder: (orderId: string, reason?: string) => { success: boolean; message: string };
   autoReassignOrderRider: (orderId: string, reason?: ReassignmentReason) => { success: boolean; message: string };
+  approveOutOfZoneRequest: (orderId: string, overrideRiderId?: string, notes?: string) => { success: boolean; message: string };
+  rejectOutOfZoneRequest: (orderId: string, reason: string) => { success: boolean; message: string };
+  respondToAdditionalDeliveryCharge: (orderId: string, approved: boolean) => { success: boolean; message: string };
   
   // 5 Multi-Channel Order Engine (Website, WhatsApp, Messenger, SMS, AI Voice Call)
   channelCustomers: ChannelCustomerProfile[];
@@ -389,9 +408,9 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       countryOfOrigin: 'Bangladesh',
       categoryId: 'cat-grocery',
       categoryName: 'Grocery & Food',
-      requestedByUserId: 'usr-dealer-1',
-      requestedByUserName: 'রহিম ট্রেডার্স (Dealer)',
-      requestedByUserRole: 'dealer',
+      requestedByUserId: 'usr-seller-1',
+      requestedByUserName: 'রহিম ট্রেডার্স (Seller)',
+      requestedByUserRole: 'seller',
       status: 'pending',
       createdAt: '2026-08-08'
     }
@@ -469,11 +488,30 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return getStoredDeliveryConfig();
   });
 
+  const isDeliveryRateAdminAuthorized = (user: typeof currentUser): { allowed: boolean; isSuper: boolean; isZoneAdmin: boolean } => {
+    if (!user) return { allowed: false, isSuper: false, isZoneAdmin: false };
+    const normPrimary = normalizeUserRole(user.primaryRole);
+    const isSuper = isImmutableSuperAdmin(user) || normPrimary === 'super_admin';
+    const isZoneAdmin =
+      normPrimary === 'divisional_admin' ||
+      normPrimary === 'district_admin' ||
+      normPrimary === 'upazila_admin' ||
+      Boolean(
+        user.roles &&
+          user.roles.some((r) => {
+            const nr = normalizeUserRole(r);
+            return nr === 'divisional_admin' || nr === 'district_admin' || nr === 'upazila_admin';
+          })
+      );
+    return { allowed: isSuper || isZoneAdmin, isSuper, isZoneAdmin };
+  };
+
   const updateDeliveryConfig = (newConfig: SuperAdminDeliveryConfig, reason?: string) => {
-    if (!currentUser || !isImmutableSuperAdmin(currentUser)) {
+    const authCheck = isDeliveryRateAdminAuthorized(currentUser);
+    if (!currentUser || !authCheck.allowed) {
       return {
         success: false,
-        message: 'অননুমোদিত এক্সেস! শুধুমাত্র সুপার অ্যাডমিন ডেলিভারি চার্জ কনফিগারেশন পরিবর্তন করতে পারেন।'
+        message: 'অননুমোদিত এক্সেস! শুধুমাত্র সুপার অ্যাডমিন বা জোন অ্যাডমিন ডেলিভারি চার্জ কনফিগারেশন পরিবর্তন করতে পারেন।'
       };
     }
 
@@ -489,32 +527,55 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const newVersion = (deliveryConfig.version || 1) + 1;
     const nowIso = new Date().toISOString();
 
+    let finalConfigToSave: SuperAdminDeliveryConfig = newConfig;
+    if (!authCheck.isSuper && authCheck.isZoneAdmin) {
+      const userZone = resolveStrictUserZone(currentUser);
+      const updatedZoneConfigs = { ...(deliveryConfig.zoneConfigs || {}) };
+      if (userZone && newConfig.zoneConfigs?.[userZone.zone_id]) {
+        updatedZoneConfigs[userZone.zone_id] = {
+          ...newConfig.zoneConfigs[userZone.zone_id],
+          zoneId: userZone.zone_id,
+          zoneName: userZone.zone_name_bn,
+          updatedBy: currentUser.id,
+          updatedAt: nowIso
+        };
+      }
+      finalConfigToSave = {
+        ...deliveryConfig,
+        withinZonePolicy: newConfig.withinZonePolicy ?? deliveryConfig.withinZonePolicy,
+        outOfZonePolicy: newConfig.outOfZonePolicy ?? deliveryConfig.outOfZonePolicy,
+        specialEmergencyCharge: newConfig.specialEmergencyCharge ?? deliveryConfig.specialEmergencyCharge,
+        zoneConfigs: updatedZoneConfigs
+      };
+    }
+
     const auditEntry: DeliveryAuditLog = {
       id: `audit-${Date.now()}`,
       type: 'rate_config_change',
-      adminId: currentUser.id || 'SUPER_ADMIN',
-      adminName: currentUser.fullName || 'সুপার অ্যাডমিন',
-      actionSummary: `ডেলিভারি রেট কনফিগারেশন আপডেট (সংস্করণ v${newVersion})`,
+      adminId: currentUser.id || 'ADMIN',
+      adminName: currentUser.fullName || (authCheck.isSuper ? 'সুপার অ্যাডমিন' : 'জোন অ্যাডমিন'),
+      actionSummary: `${authCheck.isSuper ? 'সুপার অ্যাডমিন' : 'জোন অ্যাডমিন'} ডেলিভারি রেট কনফিগারেশন আপডেট (সংস্করণ v${newVersion})`,
       timestamp: nowIso,
-      reason: reason || 'Super Admin rate configuration update'
+      reason: reason || 'Delivery rate configuration update'
     };
 
     const updated: SuperAdminDeliveryConfig = {
-      ...newConfig,
+      ...finalConfigToSave,
       version: newVersion,
       updatedAt: nowIso,
-      updatedBy: currentUser.id || 'SUPER_ADMIN',
+      updatedBy: currentUser.id || 'ADMIN',
       auditLogs: [auditEntry, ...(deliveryConfig.auditLogs || [])]
     };
 
     saveStoredDeliveryConfig(updated);
     setDeliveryConfig(updated);
-    addToast('ডেলিভারি চার্জ আপডেট', 'সুপার অ্যাডমিন ডেলিভারি চার্জ রেট সফলভাবে সংরক্ষিত হয়েছে।');
+    addToast('ডেলিভারি চার্জ আপডেট', 'ডেলিভারি চার্জ রেট কনফিগারেশন সফলভাবে সংরক্ষিত হয়েছে। পূর্বের অর্ডারের চার্জ অপরিবর্তিত থাকবে।');
     return { success: true, message: 'ডেলিভারি চার্জ কনফিগারেশন সফলভাবে আপডেট করা হয়েছে।' };
   };
 
   const resetDeliveryConfigToDefault = () => {
-    if (!currentUser || !isImmutableSuperAdmin(currentUser)) {
+    const authCheck = isDeliveryRateAdminAuthorized(currentUser);
+    if (!currentUser || !authCheck.isSuper) {
       return {
         success: false,
         message: 'অননুমোদিত এক্সেস! শুধুমাত্র সুপার অ্যাডমিন ডিফল্ট রিসেট করতে পারেন।'
@@ -533,10 +594,11 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     reason: string,
     adminName: string = 'সুপার অ্যাডমিন'
   ): { success: boolean; message: string } => {
-    if (!currentUser || !isImmutableSuperAdmin(currentUser)) {
+    const authCheck = isDeliveryRateAdminAuthorized(currentUser);
+    if (!currentUser || !authCheck.allowed) {
       return {
         success: false,
-        message: 'অননুমোদিত এক্সেস! শুধুমাত্র সুপার অ্যাডমিন ডেলিভারি চার্জ ওভাররাইড করতে পারেন।'
+        message: 'অননুমোদিত এক্সেস! শুধুমাত্র সুপার অ্যাডমিন বা জোন অ্যাডমিন ডেলিভারি চার্জ ওভাররাইড করতে পারেন।'
       };
     }
 
@@ -605,7 +667,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               ...(o.statusHistory || []),
               {
                 status: o.orderStatus,
-                updatedByRole: 'admin',
+                updatedByRole: normalizeUserRole(currentUser.primaryRole),
                 updatedByUserId: currentUser.id,
                 updatedByUserName: currentUser.fullName,
                 timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16),
@@ -693,6 +755,519 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     addToast('সিওডি সেটেলমেন্ট সম্পন্ন', `অর্ডার ${orderId} এর ৳${amount} সিওডি ${settledWith}-এ জমা হয়েছে।`);
   };
 
+  const emitRoutingNotifications = (params: {
+    orderId: string;
+    invoiceNumber?: string;
+    customerUserId: string;
+    customerName: string;
+    shippingAddress: ServiceAddress;
+    routing: ZoneOrderRoutingResult;
+    outOfZoneRequest?: OutOfZoneDeliveryRequest;
+    otpCode: string;
+    grandTotal: number;
+  }) => {
+    const {
+      orderId,
+      invoiceNumber,
+      customerUserId,
+      customerName,
+      shippingAddress,
+      routing,
+      outOfZoneRequest,
+      otpCode,
+      grandTotal
+    } = params;
+
+    const zoneId = routing.customerZone?.zone_id || routing.dealerZone?.zone_id;
+    const zoneName = routing.customerZone?.zone_name_bn || shippingAddress.upazila || 'নির্ধারিত জোন';
+    const opPartnerId = routing.logistics.opPartnerId || (zoneId ? `upazila-officer-${zoneId}` : 'upazila_admin');
+    const dealerId = routing.logistics.dealerId || routing.logistics.vendorId || '';
+
+    if (routing.routingOutcome === 'SAME_ZONE_ASSIGNED' && routing.logistics.riderId) {
+      sendNotification(
+        customerUserId,
+        'অর্ডার কনফার্মড ও রাইডার নিযুক্ত!',
+        `অর্ডার #${orderId} (${invoiceNumber || ''}) নিশ্চিত হয়েছে। একই জোনের (${zoneName}) রাইডার ${routing.logistics.riderName} নিযুক্ত হয়েছেন। মোট: ৳${grandTotal.toLocaleString()}`,
+        'in_app',
+        { targetRole: 'customer', targetZoneId: zoneId, orderId, category: 'order_routing' }
+      );
+      sendNotification(
+        opPartnerId,
+        `নতুন একই-জোন অর্ডার #${orderId}`,
+        `গ্রাহক ${customerName} (${zoneName})। সেলার ও রাইডার (${routing.logistics.riderName}) একই জোনে অটো-অ্যাসাইন হয়েছে।`,
+        'in_app',
+        { targetRole: 'upazila_admin', targetZoneId: zoneId, orderId, category: 'order_routing' }
+      );
+      if (dealerId) {
+        sendNotification(
+          dealerId,
+          `নতুন সেলার প্রোডাক্ট অর্ডার #${orderId}`,
+          `আপনার জোনের (${zoneName}) অর্ডার #${orderId} প্রসেসিং ও প্যাকিংয়ের জন্য প্রস্তুত করুন।`,
+          'in_app',
+          { targetRole: 'seller', targetZoneId: zoneId, orderId, category: 'order_routing' }
+        );
+      }
+      sendNotification(
+        zoneId ? `zone-admin-${zoneId}` : 'district_admin',
+        `জোন অর্ডার রাউটিং #${orderId}`,
+        `${zoneName} জোনে অর্ডার #${orderId} সফলভাবে সেলার ও রাইডার (${routing.logistics.riderName})-এর সাথে সংযুক্ত হয়েছে।`,
+        'in_app',
+        { targetRole: 'district_admin', targetZoneId: zoneId, orderId, category: 'order_routing' }
+      );
+      sendNotification(
+        routing.logistics.riderId,
+        `নতুন ডেলিভারি অ্যাসাইনমেন্ট #${orderId}`,
+        `জোন: ${zoneName} | এলাকা: ${shippingAddress.area || shippingAddress.upazila}। OTP: ${otpCode}।`,
+        'in_app',
+        { targetRole: 'delivery_rider', targetZoneId: zoneId, orderId, category: 'rider_assignment' }
+      );
+    } else if (routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' && outOfZoneRequest) {
+      const candidateLabel = outOfZoneRequest.candidateRiderName
+        ? `${outOfZoneRequest.candidateRiderName} (${outOfZoneRequest.candidateRiderZoneName || 'অন্য জোন'}, ${outOfZoneRequest.candidateRiderDistanceKm ?? '-'} km)`
+        : 'বিকল্প রাইডার';
+
+      sendNotification(
+        customerUserId,
+        `অর্ডার #${orderId} প্লেসড — রাইডার অনুমোদন অপেক্ষমাণ`,
+        `${zoneName} জোনে বর্তমানে ফ্রি রাইডার না থাকায় উপজেলা অপারেশনাল অফিসার অন্য জোন থেকে রাইডার যাচাই করছেন। আপনার সম্মতি ছাড়া কোনো অতিরিক্ত ডেলিভারি চার্জ নেওয়া হবে না।`,
+        'in_app',
+        { targetRole: 'customer', targetZoneId: zoneId, orderId, category: 'out_of_zone_approval' }
+      );
+      sendNotification(
+        opPartnerId,
+        `জরুরি: Out-of-Zone রাইডার অনুমোদন প্রয়োজন #${orderId}`,
+        `${zoneName} জোনে ফ্রি রাইডার নেই। প্রস্তাবিত রাইডার: ${candidateLabel}। সম্ভাব্য অতিরিক্ত চার্জ: ৳${outOfZoneRequest.additionalChargeAmount}। অনুগ্রহ করে রিভিউ করুন।`,
+        'in_app',
+        { targetRole: 'upazila_admin', targetZoneId: zoneId, orderId, category: 'out_of_zone_approval' }
+      );
+      if (dealerId) {
+        sendNotification(
+          dealerId,
+          `সেলার অ্যালার্ট: Out-of-Zone অনুমোদন অপেক্ষমাণ #${orderId}`,
+          `${zoneName} জোনে রাইডার সংকটের কারণে অর্ডার #${orderId} উপজেলা অপারেশনাল অফিসারের অনুমোদনের জন্য অপেক্ষমাণ।`,
+          'in_app',
+          { targetRole: 'seller', targetZoneId: zoneId, orderId, category: 'out_of_zone_approval' }
+        );
+      }
+      sendNotification(
+        zoneId ? `zone-admin-${zoneId}` : 'district_admin',
+        `জোন রাইডার সংকট ও Out-of-Zone অনুরোধ #${orderId}`,
+        `${zoneName} জোনে কোনো রাইডার ফ্রি নেই। বিকল্প (${candidateLabel}) অনুমোদনের অপেক্ষায়।`,
+        'in_app',
+        { targetRole: 'district_admin', targetZoneId: zoneId, orderId, category: 'out_of_zone_approval' }
+      );
+    } else {
+      sendNotification(
+        customerUserId,
+        `অর্ডার #${orderId} গ্রহণ করা হয়েছে (রাইডার অপেক্ষমাণ)`,
+        `বর্তমানে ${zoneName} ও আশেপাশে কোনো ফ্রি রাইডার নেই। অপারেশন টিম দ্রুত রাইডার সংযুক্ত করবে।`,
+        'in_app',
+        { targetRole: 'customer', targetZoneId: zoneId, orderId, category: 'rider_shortage' }
+      );
+      sendNotification(
+        opPartnerId,
+        `রাইডার সংকট অ্যালার্ট #${orderId}`,
+        `${zoneName} এবং পার্শ্ববর্তী জোনে কোনো সক্রিয় ফ্রি রাইডার পাওয়া যায়নি। ম্যানুয়ালি রাইডার নির্ধারণ করুন।`,
+        'in_app',
+        { targetRole: 'upazila_admin', targetZoneId: zoneId, orderId, category: 'rider_shortage' }
+      );
+      if (dealerId) {
+        sendNotification(
+          dealerId,
+          `রাইডার অপেক্ষমাণ সতর্কতা #${orderId}`,
+          `অর্ডার #${orderId} এর পণ্য প্যাকিং রাখুন; রাইডার পাওয়া মাত্রই অ্যাসাইন করা হবে।`,
+          'in_app',
+          { targetRole: 'seller', targetZoneId: zoneId, orderId, category: 'rider_shortage' }
+        );
+      }
+      sendNotification(
+        zoneId ? `zone-admin-${zoneId}` : 'district_admin',
+        `জোনে রাইডার শূন্যতা #${orderId}`,
+        `${zoneName} জোনে কোনো সক্রিয় রাইডার উপলব্ধ নেই। জরুরি পদক্ষেপ প্রয়োজন।`,
+        'in_app',
+        { targetRole: 'district_admin', targetZoneId: zoneId, orderId, category: 'rider_shortage' }
+      );
+    }
+  };
+
+  const approveOutOfZoneRequest = (
+    orderId: string,
+    overrideRiderId?: string,
+    notes?: string
+  ): { success: boolean; message: string } => {
+    const canApprove = canApproveOperationalRouting(currentUser);
+
+    if (!canApprove) {
+      return {
+        success: false,
+        message: 'অননুমোদিত! শুধুমাত্র উপজেলা এডমিন / অপারেশনাল অফিসার বা অনুমোদিত এডমিন Out-of-Zone রিকোয়েস্ট অনুমোদন করতে পারেন।'
+      };
+    }
+
+    const target = orders.find((o) => o.id === orderId);
+    if (!target) return { success: false, message: 'অর্ডার পাওয়া যায়নি।' };
+    if (!target.outOfZoneDeliveryRequest) {
+      return { success: false, message: 'এই অর্ডারে কোনো Out-of-Zone অনুরোধ নেই।' };
+    }
+    if (
+      target.assignmentLock?.lockedRiderId &&
+      target.riderAcceptanceStatus === 'accepted' &&
+      target.outOfZoneDeliveryRequest.status === 'customer_consented'
+    ) {
+      return {
+        success: false,
+        message: 'এই অর্ডারে ইতোমধ্যে একজন রাইডার কনফার্মড ও লক করা অবস্থায় আছেন।'
+      };
+    }
+
+    const chosenRiderId = overrideRiderId || target.outOfZoneDeliveryRequest.candidateRiderId;
+    const riderProfile = (users || []).find((u) => u.id === chosenRiderId && u.accountStatus === 'active');
+    if (!chosenRiderId) {
+      return { success: false, message: 'কোনো যোগ্য বিকল্প রাইডার নির্বাচন করা হয়নি।' };
+    }
+
+    const riderName = riderProfile?.fullName || riderProfile?.name || target.outOfZoneDeliveryRequest.candidateRiderName || 'আউট-অব-জোন রাইডার';
+    const riderPhone = riderProfile?.mobileNumber || target.outOfZoneDeliveryRequest.candidateRiderPhone || '';
+    const riderVehicle = riderProfile?.vehicleType || riderProfile?.motorcycleModel || target.outOfZoneDeliveryRequest.candidateRiderVehicle || 'মোটরসাইকেল';
+
+    const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const extraAmount = Math.max(0, Number(target.outOfZoneDeliveryRequest.additionalChargeAmount || 0));
+    const requiresConsent = extraAmount > 0;
+    const nextReqStatus = requiresConsent ? 'approved_pending_customer_consent' : 'customer_consented';
+    const currentLockVersion = target.assignmentLock?.version || 0;
+
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.id !== orderId) return o;
+        const nextReq: OutOfZoneDeliveryRequest = {
+          ...o.outOfZoneDeliveryRequest!,
+          candidateRiderId: chosenRiderId,
+          candidateRiderName: riderName,
+          candidateRiderPhone: riderPhone,
+          candidateRiderVehicle: riderVehicle,
+          status: nextReqStatus,
+          officerDecisionBy: currentUser?.fullName || 'অপারেশন অফিসার',
+          officerDecisionById: currentUser?.id,
+          officerDecisionAt: nowStr,
+          officerNotes: notes || o.outOfZoneDeliveryRequest?.officerNotes,
+          customerConsentStatus: requiresConsent ? 'pending' : 'approved',
+          updatedAt: nowStr
+        };
+
+        const auditEntry: ZoneRoutingAuditEntry = {
+          id: `zaudit-${Date.now()}`,
+          timestamp: nowStr,
+          action: 'OUT_OF_ZONE_OFFICER_APPROVED',
+          actorId: currentUser?.id || 'officer',
+          actorName: currentUser?.fullName || 'অপারেশন অফিসার',
+          actorRole: normalizeUserRole(currentUser?.primaryRole || 'upazila_admin'),
+          zoneId: nextReq.customerZoneId,
+          riderId: chosenRiderId,
+          previousStatus: o.outOfZoneDeliveryRequest?.status,
+          newStatus: nextReqStatus,
+          details: requiresConsent
+            ? `অফিসার অনুমোদন দিয়েছেন (${riderName})। অতিরিক্ত ৳${extraAmount} চার্জের জন্য গ্রাহকের সম্মতি অপেক্ষমাণ।`
+            : `অফিসার অনুমোদন দিয়েছেন ও অতিরিক্ত চার্জ না থাকায় রাইডার ${riderName} অ্যাসাইন হয়েছেন।`
+        };
+
+        const nextLock: AssignmentLock | undefined = !requiresConsent
+          ? { lockedRiderId: chosenRiderId, lockedAt: nowStr, lockedBy: currentUser?.id || 'officer', version: currentLockVersion + 1 }
+          : o.assignmentLock;
+
+        return {
+          ...o,
+          deliveryCategory: 'OUT_OF_ZONE',
+          outOfZoneDeliveryRequest: nextReq,
+          assignmentLock: nextLock,
+          assignedDeliveryRiderId: !requiresConsent ? chosenRiderId : o.assignedDeliveryRiderId,
+          assignedDeliveryRiderName: !requiresConsent ? `${riderName} (${riderVehicle})` : o.assignedDeliveryRiderName,
+          assignedDeliveryRiderPhone: !requiresConsent ? riderPhone : o.assignedDeliveryRiderPhone,
+          riderAcceptanceStatus: !requiresConsent ? 'pending' : o.riderAcceptanceStatus,
+          routingAuditLogs: [auditEntry, ...(o.routingAuditLogs || [])],
+          invoice: o.invoice
+            ? { ...o.invoice, deliveryCategory: 'OUT_OF_ZONE', outOfZoneDeliveryRequest: nextReq }
+            : o.invoice,
+          updatedAt: nowStr
+        };
+      })
+    );
+
+    if (requiresConsent) {
+      sendNotification(
+        target.userId || 'cust-1',
+        `অতিরিক্ত ডেলিভারি চার্জ সম্মতি প্রয়োজন #${orderId}`,
+        `অপারেশন অফিসার আপনার অর্ডার #${orderId} এর জন্য অন্য জোন থেকে রাইডার (${riderName}) অনুমোদন করেছেন। অতিরিক্ত ডেলিভারি চার্জ: ৳${extraAmount} (মোট আউট-অব-জোন চার্জ: ৳${target.outOfZoneDeliveryRequest.outOfZoneCharge})। অনুগ্রহ করে অনুমোদন বা বাতিল করুন।`,
+        'in_app',
+        { targetRole: 'customer', targetZoneId: target.outOfZoneDeliveryRequest.customerZoneId, orderId, category: 'customer_consent_required' }
+      );
+      addToast('অফিসার অনুমোদন সম্পন্ন', `গ্রাহকের কাছে অতিরিক্ত ৳${extraAmount} চার্জের সম্মতি অনুরোধ পাঠানো হয়েছে।`);
+      return { success: true, message: `অনুমোদিত। অতিরিক্ত ৳${extraAmount} চার্জের জন্য গ্রাহকের সম্মতি পাঠানো হয়েছে।` };
+    }
+
+    sendNotification(
+      chosenRiderId,
+      `Out-of-Zone ডেলিভারি অ্যাসাইনমেন্ট #${orderId}`,
+      `অপারেশন অফিসার আপনাকে অর্ডার #${orderId} ডেলিভারির জন্য নিযুক্ত করেছেন। এলাকা: ${target.shippingAddress.upazila}।`,
+      'in_app',
+      { targetRole: 'delivery_rider', targetZoneId: target.outOfZoneDeliveryRequest.candidateRiderZoneId, orderId, category: 'rider_assignment' }
+    );
+    addToast('Out-of-Zone রাইডার নিযুক্ত', `অর্ডার #${orderId} এ রাইডার ${riderName} নিযুক্ত হয়েছেন।`);
+    return { success: true, message: `রাইডার ${riderName} সফলভাবে অনুমোদিত ও নিযুক্ত হয়েছেন।` };
+  };
+
+  const rejectOutOfZoneRequest = (orderId: string, reason: string): { success: boolean; message: string } => {
+    const canReject = canApproveOperationalRouting(currentUser);
+
+    if (!canReject) {
+      return { success: false, message: 'অননুমোদিত! শুধুমাত্র উপজেলা এডমিন / অপারেশনাল অফিসার এটি প্রত্যাখ্যান করতে পারেন।' };
+    }
+
+    const target = orders.find((o) => o.id === orderId);
+    if (!target || !target.outOfZoneDeliveryRequest) {
+      return { success: false, message: 'অনুরোধ পাওয়া যায়নি।' };
+    }
+
+    const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.id !== orderId || !o.outOfZoneDeliveryRequest) return o;
+        const nextReq: OutOfZoneDeliveryRequest = {
+          ...o.outOfZoneDeliveryRequest,
+          status: 'rejected_by_officer',
+          officerDecisionBy: currentUser?.fullName || 'অপারেশন অফিসার',
+          officerDecisionById: currentUser?.id,
+          officerDecisionAt: nowStr,
+          officerNotes: reason || 'অপারেশন অফিসার কর্তৃক প্রত্যাখ্যাত',
+          updatedAt: nowStr
+        };
+        const auditEntry: ZoneRoutingAuditEntry = {
+          id: `zaudit-${Date.now()}`,
+          timestamp: nowStr,
+          action: 'OUT_OF_ZONE_OFFICER_REJECTED',
+          actorId: currentUser?.id || 'officer',
+          actorName: currentUser?.fullName || 'অপারেশন অফিসার',
+          actorRole: normalizeUserRole(currentUser?.primaryRole || 'upazila_admin'),
+          zoneId: nextReq.customerZoneId,
+          previousStatus: o.outOfZoneDeliveryRequest.status,
+          newStatus: 'rejected_by_officer',
+          details: `অফিসার Out-of-Zone অনুরোধ প্রত্যাখ্যান করেছেন: ${reason || 'কারণ উল্লেখ নেই'}`
+        };
+        return {
+          ...o,
+          outOfZoneDeliveryRequest: nextReq,
+          routingAuditLogs: [auditEntry, ...(o.routingAuditLogs || [])],
+          invoice: o.invoice ? { ...o.invoice, outOfZoneDeliveryRequest: nextReq } : o.invoice,
+          updatedAt: nowStr
+        };
+      })
+    );
+
+    sendNotification(
+      target.userId || 'cust-1',
+      `Out-of-Zone রাইডার অনুরোধ স্থগিত #${orderId}`,
+      `অপারেশন অফিসার ভিন্ন জোনের রাইডার অনুমোদন করেননি (${reason || 'নিজস্ব জোনের রাইডার খোঁজা হচ্ছে'})। আপনার ডেলিভারি চার্জ অপরিবর্তিত রয়েছে।`,
+      'in_app',
+      { targetRole: 'customer', targetZoneId: target.outOfZoneDeliveryRequest.customerZoneId, orderId, category: 'out_of_zone_approval' }
+    );
+    addToast('অনুরোধ প্রত্যাখ্যাত', `অর্ডার #${orderId} এর Out-of-Zone অনুরোধ প্রত্যাখ্যান করা হয়েছে।`, 'warning');
+    return { success: true, message: 'Out-of-Zone অনুরোধ প্রত্যাখ্যান করা হয়েছে।' };
+  };
+
+  const respondToAdditionalDeliveryCharge = (
+    orderId: string,
+    approved: boolean
+  ): { success: boolean; message: string } => {
+    const target = orders.find((o) => o.id === orderId);
+    if (!target || !target.outOfZoneDeliveryRequest) {
+      return { success: false, message: 'অর্ডার বা অতিরিক্ত চার্জের অনুরোধ পাওয়া যায়নি।' };
+    }
+    const req = target.outOfZoneDeliveryRequest;
+    if (req.status !== 'approved_pending_customer_consent') {
+      return { success: false, message: 'এই অনুরোধটি বর্তমানে গ্রাহকের সম্মতির পর্যায়ে নেই।' };
+    }
+
+    const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const zoneId = req.customerZoneId;
+
+    if (!approved) {
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.id !== orderId || !o.outOfZoneDeliveryRequest) return o;
+          const nextReq: OutOfZoneDeliveryRequest = {
+            ...o.outOfZoneDeliveryRequest,
+            status: 'customer_declined',
+            customerConsentStatus: 'declined',
+            customerConsentAt: nowStr,
+            updatedAt: nowStr
+          };
+          const auditEntry: ZoneRoutingAuditEntry = {
+            id: `zaudit-${Date.now()}`,
+            timestamp: nowStr,
+            action: 'CUSTOMER_CONSENT_DECLINED',
+            actorId: currentUser?.id || o.userId || 'customer',
+            actorName: currentUser?.fullName || o.customerName,
+            actorRole: 'customer',
+            zoneId,
+            previousStatus: o.outOfZoneDeliveryRequest.status,
+            newStatus: 'customer_declined',
+            details: `গ্রাহক অতিরিক্ত ৳${req.additionalChargeAmount} ডেলিভারি চার্জে অসম্মতি জানিয়েছেন। চার্জ ৳${o.shippingCharge} অপরিবর্তিত।`
+          };
+          return {
+            ...o,
+            outOfZoneDeliveryRequest: nextReq,
+            assignedDeliveryRiderId: '',
+            assignedDeliveryRiderName: 'রাইডার অপেক্ষমাণ (গ্রাহক অতিরিক্ত চার্জ বাতিল করেছেন)',
+            assignedDeliveryRiderPhone: '',
+            routingAuditLogs: [auditEntry, ...(o.routingAuditLogs || [])],
+            invoice: o.invoice ? { ...o.invoice, outOfZoneDeliveryRequest: nextReq } : o.invoice,
+            updatedAt: nowStr
+          };
+        })
+      );
+
+      if (target.assignedOpPartnerId) {
+        sendNotification(
+          target.assignedOpPartnerId,
+          `গ্রাহক অতিরিক্ত চার্জ বাতিল করেছেন #${orderId}`,
+          `গ্রাহক ${target.customerName} অতিরিক্ত ৳${req.additionalChargeAmount} Out-of-Zone চার্জে সম্মত হননি। নিজস্ব জোনের রাইডার বা পরবর্তী সিদ্ধান্ত নিন।`,
+          'in_app',
+          { targetRole: 'upazila_admin', targetZoneId: zoneId, orderId, category: 'customer_consent' }
+        );
+      }
+      addToast('সম্মতি প্রত্যাখ্যাত', `অতিরিক্ত ডেলিভারি চার্জ বাতিল করা হয়েছে; আপনার মূল চার্জ অপরিবর্তিত রয়েছে।`, 'info');
+      return { success: true, message: 'অতিরিক্ত চার্জ বাতিল করা হয়েছে।' };
+    }
+
+    // Customer consented -> Collect extra charge on invoice/order + lock & dispatch candidate rider
+    const newShippingCharge = req.outOfZoneCharge;
+    const diff = Math.max(0, Number((newShippingCharge - target.shippingCharge).toFixed(2)));
+    const newGrandTotal = Number((target.grandTotal + diff).toFixed(2));
+    const currentLockVersion = target.assignmentLock?.version || 0;
+    const riderId = req.candidateRiderId || '';
+    const riderName = req.candidateRiderName || 'আউট-অব-জোন রাইডার';
+    const riderPhone = req.candidateRiderPhone || '';
+    const riderVehicle = req.candidateRiderVehicle || 'মোটরসাইকেল';
+
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.id !== orderId || !o.outOfZoneDeliveryRequest) return o;
+        if (o.assignmentLock?.lockedRiderId && o.assignmentLock.lockedRiderId !== riderId && o.riderAcceptanceStatus === 'accepted') {
+          return o;
+        }
+        const nextReq: OutOfZoneDeliveryRequest = {
+          ...o.outOfZoneDeliveryRequest,
+          status: 'customer_consented',
+          customerConsentStatus: 'approved',
+          customerConsentAt: nowStr,
+          updatedAt: nowStr
+        };
+        const updatedDeliverySnap: OrderDeliverySnapshot | undefined = o.deliverySnapshot
+          ? {
+              ...o.deliverySnapshot,
+              deliveryCategory: 'OUT_OF_ZONE',
+              finalDeliveryCharge: newShippingCharge,
+              rateBreakdown: `${o.deliverySnapshot.rateBreakdown || ''} + Out-of-Zone অতিরিক্ত ৳${req.additionalChargeAmount} (গ্রাহক সম্মতিপ্রাপ্ত)`
+            }
+          : o.deliverySnapshot;
+        const nextLock: AssignmentLock = {
+          lockedRiderId: riderId,
+          lockedAt: nowStr,
+          lockedBy: currentUser?.id || o.userId || 'customer',
+          version: currentLockVersion + 1
+        };
+        const auditEntry: ZoneRoutingAuditEntry = {
+          id: `zaudit-${Date.now()}`,
+          timestamp: nowStr,
+          action: 'CUSTOMER_CONSENT_APPROVED',
+          actorId: currentUser?.id || o.userId || 'customer',
+          actorName: currentUser?.fullName || o.customerName,
+          actorRole: 'customer',
+          zoneId,
+          riderId,
+          previousStatus: o.outOfZoneDeliveryRequest.status,
+          newStatus: 'customer_consented',
+          details: `গ্রাহক অতিরিক্ত ৳${req.additionalChargeAmount} ডেলিভারি চার্জ অনুমোদন করেছেন। Out-of-Zone রাইডার ${riderName} নিযুক্ত।`
+        };
+
+        return {
+          ...o,
+          deliveryCategory: 'OUT_OF_ZONE',
+          shippingCharge: newShippingCharge,
+          grandTotal: newGrandTotal,
+          deliverySnapshot: updatedDeliverySnap,
+          outOfZoneDeliveryRequest: nextReq,
+          assignmentLock: nextLock,
+          assignedDeliveryRiderId: riderId,
+          assignedDeliveryRiderName: `${riderName} (${riderVehicle})`,
+          assignedDeliveryRiderPhone: riderPhone,
+          riderAcceptanceStatus: riderId ? 'pending' : o.riderAcceptanceStatus,
+          riderAssignedAt: nowStr,
+          logistics: {
+            ...o.logistics,
+            riderFound: Boolean(riderId),
+            riderId,
+            riderName,
+            riderPhone,
+            riderVehicle,
+            riderDistanceKm: req.candidateRiderDistanceKm,
+            riderStatus: 'Available',
+            nearestRider: riderId
+              ? {
+                  id: riderId,
+                  name: riderName,
+                  phone: riderPhone,
+                  vehicle: riderVehicle,
+                  distanceKm: req.candidateRiderDistanceKm
+                }
+              : undefined,
+            status: 'out_of_zone_assigned'
+          },
+          routingAssignment: o.routingAssignment
+            ? {
+                ...o.routingAssignment,
+                deliveryRiderId: riderId,
+                deliveryRiderName: `${riderName} (${riderVehicle})`,
+                deliveryRiderPhone: riderPhone
+              }
+            : o.routingAssignment,
+          invoice: o.invoice
+            ? {
+                ...o.invoice,
+                deliveryCategory: 'OUT_OF_ZONE',
+                shippingCharge: newShippingCharge,
+                grandTotal: newGrandTotal,
+                deliverySnapshot: updatedDeliverySnap,
+                outOfZoneDeliveryRequest: nextReq
+              }
+            : o.invoice,
+          routingAuditLogs: [auditEntry, ...(o.routingAuditLogs || [])],
+          updatedAt: nowStr
+        };
+      })
+    );
+
+    if (riderId) {
+      sendNotification(
+        riderId,
+        `নতুন Out-of-Zone ডেলিভারি অ্যাসাইনমেন্ট #${orderId}`,
+        `গ্রাহক ও অপারেশন অফিসারের অনুমোদন সম্পন্ন। এলাকা: ${target.shippingAddress.upazila}। OTP: ${target.otpCode}`,
+        'in_app',
+        { targetRole: 'delivery_rider', targetZoneId: req.candidateRiderZoneId, orderId, category: 'rider_assignment' }
+      );
+    }
+    if (target.assignedOpPartnerId) {
+      sendNotification(
+        target.assignedOpPartnerId,
+        `গ্রাহক সম্মতি সম্পন্ন ও রাইডার ডিসপ্যাচ #${orderId}`,
+        `গ্রাহক অতিরিক্ত ৳${req.additionalChargeAmount} চার্জ অনুমোদন করেছেন। রাইডার ${riderName} নিযুক্ত হয়েছেন।`,
+        'in_app',
+        { targetRole: 'upazila_admin', targetZoneId: zoneId, orderId, category: 'customer_consent' }
+      );
+    }
+    addToast('সম্মতি গৃহীত ও রাইডার নিযুক্ত!', `Out-of-Zone রাইডার ${riderName} সফলভাবে নিযুক্ত হয়েছেন।`);
+    return { success: true, message: `সম্মতি সম্পন্ন এবং রাইডার ${riderName} নিযুক্ত হয়েছেন।` };
+  };
+
   const reassignOrderRider = (
     orderId: string,
     newRiderId?: string,
@@ -701,11 +1276,22 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   ): { success: boolean; message: string } => {
     let selectedNewRider: { id: string; name: string; phone?: string; vehicle?: string } | null = null;
     let targetOrderSnapshot: Order | null = null;
+    let lockConflict = false;
 
     setOrders((prev) => {
       const target = prev.find((o) => o.id === orderId);
       if (!target) return prev;
       targetOrderSnapshot = target;
+
+      if (
+        newRiderId &&
+        target.assignmentLock?.lockedRiderId &&
+        target.assignmentLock.lockedRiderId === newRiderId &&
+        target.riderAcceptanceStatus === 'accepted'
+      ) {
+        lockConflict = true;
+        return prev;
+      }
 
       const prevRiderId = target.assignedDeliveryRiderId || '';
       const prevRiderName = target.assignedDeliveryRiderName || 'পূর্ববর্তী রাইডার';
@@ -714,9 +1300,8 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const allRiders = (users || []).filter(
         (u) =>
           u.accountStatus === 'active' &&
-          ((u.roles && (u.roles.includes('delivery_rider') || u.roles.includes('delivery_man'))) ||
-            u.primaryRole === 'delivery_rider' ||
-            u.primaryRole === 'delivery_man')
+          (normalizeUserRole(u.primaryRole) === 'delivery_rider' ||
+            (u.roles || []).some((r) => normalizeUserRole(r) === 'delivery_rider'))
       );
 
       if (newRiderId) {
@@ -732,7 +1317,6 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       if (!selectedNewRider) {
-        // Exclude riders who previously rejected this order
         const rejectedIds = new Set(
           (target.reassignmentHistory || []).map((h) => h.previousRiderId).filter(Boolean)
         );
@@ -778,10 +1362,24 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reason,
         reasonBn,
         notes: notes || `রাইডার পরিবর্তন সম্পন্ন। পূর্ববর্তী: ${prevRiderName} ➔ নতুন: ${selectedNewRider?.name || 'রাইডার পাওয়া যায়নি'}`,
-        reassignedByRole: currentUser?.primaryRole || 'operations_partner',
+        reassignedByRole: normalizeUserRole(currentUser?.primaryRole || 'upazila_admin'),
         reassignedByUserId: currentUser?.id,
         reassignedByUserName: currentUser?.fullName || 'অপারেশন অফিসার'
       };
+
+      const auditEntry: ZoneRoutingAuditEntry = {
+        id: `zaudit-${Date.now()}`,
+        timestamp,
+        action: 'RIDER_REASSIGNED',
+        actorId: currentUser?.id || 'system',
+        actorName: currentUser?.fullName || 'অপারেশন অফিসার',
+        actorRole: normalizeUserRole(currentUser?.primaryRole || 'upazila_admin'),
+        zoneId: target.zoneSnapshot?.customerZone?.zone_id,
+        riderId: selectedNewRider?.id,
+        details: `রাইডার পরিবর্তন: ${prevRiderName} ➔ ${selectedNewRider?.name || 'রাইডার পাওয়া যায়নি'} (${reasonBn})`
+      };
+
+      const nextLockVersion = (target.assignmentLock?.version || 0) + 1;
 
       return prev.map((order) => {
         if (order.id !== orderId) return order;
@@ -795,12 +1393,21 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           assignedDeliveryRiderPhone: selectedNewRider?.phone || '',
           riderAcceptanceStatus: selectedNewRider ? ('pending' as const) : ('rejected' as const),
           riderAssignedAt: timestamp,
+          assignmentLock: selectedNewRider
+            ? {
+                lockedRiderId: selectedNewRider.id,
+                lockedAt: timestamp,
+                lockedBy: currentUser?.id || 'system',
+                version: nextLockVersion
+              }
+            : { version: nextLockVersion },
           reassignmentHistory: [...(order.reassignmentHistory || []), reassignmentEntry],
+          routingAuditLogs: [auditEntry, ...(order.routingAuditLogs || [])],
           statusHistory: [
             ...(order.statusHistory || []),
             {
               status: order.orderStatus,
-              updatedByRole: currentUser?.primaryRole || 'operations_partner',
+              updatedByRole: normalizeUserRole(currentUser?.primaryRole || 'upazila_admin'),
               updatedByUserId: currentUser?.id,
               updatedByUserName: currentUser?.fullName || 'অপারেশন অফিসার',
               timestamp,
@@ -811,13 +1418,23 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
     });
 
+    if (lockConflict) {
+      return { success: false, message: 'রাইডার লক কনফ্লিক্ট: এই রাইডার ইতোমধ্যে অর্ডারটি গ্রহণ করে লক অবস্থায় আছেন।' };
+    }
+
     if (selectedNewRider) {
       addToast('রাইডার রি-অ্যাসাইন সফল!', `অর্ডার #${orderId} এর জন্য নতুন রাইডার ${selectedNewRider.name} নির্ধারিত হয়েছে।`);
       sendNotification(
         selectedNewRider.id,
         `নতুন ডেলিভারি টাস্ক অ্যাসাইন করা হয়েছে #${orderId}`,
         `গ্রাহক ${targetOrderSnapshot?.customerName || ''}, এলাকা: ${targetOrderSnapshot?.shippingAddress?.area || ''}। অনুগ্রহ করে গ্রহণ করুন।`,
-        'in_app'
+        'in_app',
+        {
+          targetRole: 'delivery_rider',
+          targetZoneId: targetOrderSnapshot?.zoneSnapshot?.customerZone?.zone_id,
+          orderId,
+          category: 'rider_assignment'
+        }
       );
       return { success: true, message: `নতুন রাইডার ${selectedNewRider.name} সফলভাবে নির্ধারিত হয়েছে।` };
     } else {
@@ -831,10 +1448,17 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setOrders((prev) =>
       prev.map((order) => {
         if (order.id !== orderId) return order;
+        const lockVersion = (order.assignmentLock?.version || 0) + 1;
         return {
           ...order,
           riderAcceptanceStatus: 'accepted' as const,
           riderAcceptedAt: timestamp,
+          assignmentLock: {
+            lockedRiderId: currentUser?.id || order.assignedDeliveryRiderId,
+            lockedAt: timestamp,
+            lockedBy: currentUser?.id || 'rider',
+            version: lockVersion
+          },
           statusHistory: [
             ...(order.statusHistory || []),
             {
@@ -1494,7 +2118,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       finalOrderItems = sms.parsedItems.map((pi, idx) => ({
         productId: pi.productId || `prod-sms-${idx}`,
         productTitle: pi.productName,
-        productImage: 'https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800',
+        productImage: '',
         variantName: pi.variantName,
         quantity: pi.quantity || 1,
         unitPrice: pi.unitPrice || 200,
@@ -1507,7 +2131,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         {
           productId: 'prod-1',
           productTitle: 'খাঁটি সরিষার তেল ও সুন্দরবনের মধু কম্বো',
-          productImage: 'https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800',
+          productImage: '',
           quantity: 1,
           unitPrice: 860,
           mrp: 860,
@@ -1518,11 +2142,133 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     const itemsSubtotal = finalOrderItems.reduce((acc, it) => acc + (it.totalPrice || it.unitPrice * it.quantity), 0);
-    const shippingCharge = sms.deliveryCharge || (finalAddress.division.toLowerCase().includes('ঢাকা') ? 60 : 120);
-    const grandTotal = itemsSubtotal + shippingCharge;
     const generatedOrderId = `ORD-${Date.now().toString().slice(-4)}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
+    const createdAtStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
 
-    const logisticsAssignment = calculateNearestLogistics(finalAddress);
+    const initialCustomerZone = getZoneByUpazila(finalAddress.upazila, finalAddress.district, finalAddress.division);
+    const firstSmsProd = finalOrderItems[0]
+      ? ((finalOrderItems[0].product || products.find((p) => p.id === finalOrderItems[0].productId)) as Product | undefined)
+      : undefined;
+    const smsSameZoneDealer = firstSmsProd ? getProductZoneDealer(firstSmsProd, initialCustomerZone.zone_id) : undefined;
+    const smsPrimaryZoneId = firstSmsProd ? resolveProductPrimaryZoneId(firstSmsProd) : undefined;
+    const initialDealerZone = smsSameZoneDealer?.zoneId
+      ? getZoneById(smsSameZoneDealer.zoneId) || initialCustomerZone
+      : smsPrimaryZoneId
+      ? getZoneById(smsPrimaryZoneId) || initialCustomerZone
+      : firstSmsProd?.upazila || firstSmsProd?.district
+      ? getZoneForDealer({ upazila: firstSmsProd.upazila, district: firstSmsProd.district })
+      : initialCustomerZone;
+    const isSameSmsZone = isSameZone(initialDealerZone.zone_id, initialCustomerZone.zone_id);
+
+    const withinZoneCalc = calculateCartDelivery(
+      finalOrderItems.map((it) => ({
+        product: (it.product || products.find((p) => p.id === it.productId) || it) as Product,
+        selectedVariant: it.selectedVariant,
+        quantity: it.quantity
+      })),
+      finalAddress,
+      products,
+      products,
+      finalAddress.distanceKm,
+      deliveryConfig,
+      undefined,
+      { pricingCategoryOverride: isSameSmsZone ? 'WITHIN_ZONE' : 'OUT_OF_ZONE' }
+    );
+
+    const routing = resolveZoneOrderRouting({
+      customerAddress: finalAddress,
+      cartItems: finalOrderItems,
+      products,
+      allUsers: users || [],
+      warehouses: warehouses || [],
+      dealerPoints: deliveryConfig?.dealerPoints || [],
+      activeOrders: orders || [],
+      deliveryConfig,
+      totalWeightKg: withinZoneCalc.totalWeightKg,
+      deliveryMode: withinZoneCalc.deliverySnapshot?.deliveryMode
+    });
+
+    const outOfZoneCalc =
+      routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED'
+        ? calculateCartDelivery(
+            finalOrderItems.map((it) => ({
+              product: (it.product || products.find((p) => p.id === it.productId) || it) as Product,
+              selectedVariant: it.selectedVariant,
+              quantity: it.quantity
+            })),
+            finalAddress,
+            products,
+            products,
+            finalAddress.distanceKm,
+            deliveryConfig,
+            undefined,
+            { pricingCategoryOverride: 'OUT_OF_ZONE' }
+          )
+        : withinZoneCalc;
+
+    const shippingCharge = withinZoneCalc.totalDeliveryCost !== undefined ? withinZoneCalc.totalDeliveryCost : (sms.deliveryCharge || 60);
+    const grandTotal = itemsSubtotal + shippingCharge;
+    const customerZone = routing.customerZone || getZoneByUpazila(finalAddress.upazila, finalAddress.district, finalAddress.division);
+    const dealerZone = routing.dealerZone || customerZone;
+
+    const assignedOpPartnerId = routing.logistics.opPartnerId || 'usr-partner-05';
+    const assignedOpPartnerName = routing.logistics.opPartnerName || sms.assignedOpPartnerName || 'জোন অপারেশন্স অফিস';
+    const assignedDealerId = routing.logistics.dealerId || routing.logistics.vendorId || 'usr-vendor-04';
+    const assignedDealerName = routing.logistics.dealerName || routing.logistics.vendorShopName || 'লোকাল ডিলার';
+    const assignedDealerShopName = routing.logistics.dealerShopName || routing.logistics.vendorShopName || 'Apon Bazar আউটলেট';
+
+    const assignedDeliveryRiderId = routing.routingOutcome === 'SAME_ZONE_ASSIGNED' ? (routing.logistics.riderId || '') : '';
+    const assignedDeliveryRiderName =
+      routing.routingOutcome === 'SAME_ZONE_ASSIGNED' && routing.logistics.riderId
+        ? `${routing.logistics.riderName} (${routing.logistics.riderVehicle || 'মোটরসাইকেল'})`
+        : routing.logistics.riderName || 'রাইডার পাওয়া যায়নি';
+    const assignedDeliveryRiderPhone = routing.routingOutcome === 'SAME_ZONE_ASSIGNED' ? (routing.logistics.riderPhone || '') : '';
+
+    const zoneSnapshot = createOrderZoneSnapshot(
+      dealerZone,
+      customerZone,
+      {
+        dealerId: assignedDealerId,
+        dealerName: assignedDealerName,
+        dealerShopName: assignedDealerShopName,
+        dealerAddress: routing.logistics.vendorAddress || `${dealerZone.upazila_name}, ${dealerZone.district_name}`
+      },
+      shippingCharge
+    );
+    const operationOffice = getOperationOfficeSummary(dealerZone.zone_id || customerZone.zone_id);
+
+    const outOfZoneReq: OutOfZoneDeliveryRequest | undefined =
+      routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' || routing.routingOutcome === 'PENDING_NO_RIDER'
+        ? {
+            id: `ooz-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+            orderId: generatedOrderId,
+            status: routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' ? 'pending_officer_approval' : 'pending_no_rider',
+            customerZoneId: customerZone.zone_id,
+            customerZoneName: customerZone.zone_name_bn,
+            dealerZoneId: dealerZone.zone_id,
+            dealerZoneName: dealerZone.zone_name_bn,
+            sameZoneUnavailableReason: routing.sameZoneUnavailableReason || 'এই জোনে কোনো ফ্রি রাইডার নেই',
+            candidateRiderId: routing.candidateOutOfZoneRider?.riderId,
+            candidateRiderName: routing.candidateOutOfZoneRider?.riderName,
+            candidateRiderPhone: routing.candidateOutOfZoneRider?.riderPhone,
+            candidateRiderVehicle: routing.candidateOutOfZoneRider?.riderVehicle,
+            candidateRiderZoneId: routing.candidateOutOfZoneRider?.matchedZoneId,
+            candidateRiderZoneName: routing.candidateOutOfZoneRider?.matchedZoneName,
+            candidateRiderDistanceKm: routing.candidateOutOfZoneRider?.riderDistanceKm,
+            standardWithinZoneCharge: shippingCharge,
+            outOfZoneCharge: outOfZoneCalc.totalDeliveryCost,
+            additionalChargeAmount: Math.max(0, Number((outOfZoneCalc.totalDeliveryCost - shippingCharge).toFixed(2))),
+            pricingCategory: routing.deliveryCategory,
+            rateBreakdown: outOfZoneCalc.deliverySnapshot?.rateBreakdown,
+            createdAt: createdAtStr,
+            updatedAt: createdAtStr
+          }
+        : undefined;
+
+    const assignmentLock: AssignmentLock | undefined = assignedDeliveryRiderId
+      ? { lockedRiderId: assignedDeliveryRiderId, lockedAt: createdAtStr, lockedBy: currentUser?.id || 'system', version: 1 }
+      : undefined;
 
     const newOrder: Order = {
       id: generatedOrderId,
@@ -1544,23 +2290,31 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       paymentMethod: 'cod',
       paymentStatus: 'unpaid',
       orderStatus: 'placed',
-      logistics: logisticsAssignment,
-      assignedOpPartnerId: logisticsAssignment.opPartnerId || 'op-dhaka-central',
-      assignedOpPartnerName: logisticsAssignment.opPartnerName || sms.assignedOpPartnerName || 'ঢাকা সেন্ট্রাল হাব',
-      assignedDealerId: logisticsAssignment.dealerId || 'dealer-mirpur-01',
-      assignedDealerName: logisticsAssignment.dealerName || 'মিরপুর লোকাল ডিলার',
-      assignedDealerShopName: logisticsAssignment.dealerShopName || 'Apon Bazar এক্সপ্রেস আউটলেট',
+      deliveryCategory: routing.deliveryCategory,
+      deliverySnapshot: withinZoneCalc.deliverySnapshot,
+      zoneSnapshot,
+      operationOffice,
+      outOfZoneDeliveryRequest: outOfZoneReq,
+      assignmentLock,
+      logistics: routing.logistics,
+      assignedOpPartnerId,
+      assignedOpPartnerName,
+      assignedDealerId,
+      assignedDealerName,
+      assignedDealerShopName,
+      assignedDeliveryRiderId,
+      assignedDeliveryRiderName,
+      assignedDeliveryRiderPhone,
+      riderAcceptanceStatus: assignedDeliveryRiderId ? 'pending' : 'rejected',
       orderChannel: 'sms',
-      otpCode: Math.floor(1000 + Math.random() * 9000).toString(),
+      otpCode,
       specialNotes: `SMS থেকে স্বয়ংক্রিয়ভাবে রূপান্তরকৃত অর্ডার (SMS ID: ${sms.id}) | মূল বার্তা: "${sms.rawText}"`,
-      createdAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
-      updatedAt: new Date().toISOString().replace('T', ' ').slice(0, 16)
+      createdAt: createdAtStr,
+      updatedAt: createdAtStr
     };
 
-    // Add to system orders
     setOrders((prev) => [newOrder, ...prev]);
 
-    // Update SMS record status
     setSmsOrderMessages((prev) =>
       prev.map((m) =>
         m.id === sms.id
@@ -1574,12 +2328,16 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       )
     );
 
-    sendNotification(
-      'admin',
-      `✅ SMS অর্ডার নিশ্চিত: #${generatedOrderId}`,
-      `গ্রাহক: ${sms.senderPhone} | মোট: ৳${grandTotal} | হাব: ${newOrder.assignedOpPartnerName}`,
-      'sms'
-    );
+    emitRoutingNotifications({
+      orderId: generatedOrderId,
+      customerUserId: newOrder.userId || `usr-sms-${sms.senderPhone}`,
+      customerName: newOrder.customerName,
+      shippingAddress: finalAddress,
+      routing,
+      outOfZoneRequest: outOfZoneReq,
+      otpCode,
+      grandTotal
+    });
 
     return {
       success: true,
@@ -1700,7 +2458,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setSmsGatewayConfig((prev) => ({ ...prev, smsUsedToday: prev.smsUsedToday + 1 }));
 
     sendNotification(
-      'admin',
+      'super_admin',
       `📱 নতুন SMS অর্ডার প্রাপ্ত: ${newSmsMessage.senderPhone}`,
       `${newSmsMessage.parsedItems.map((i) => `${i.productName} (${i.quantity})`).join(', ')} | ২৪/৭ AI রিপ্লাই প্রেরিত`,
       'sms'
@@ -1730,7 +2488,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setSmsGatewayConfig((prev) => ({ ...prev, smsUsedToday: prev.smsUsedToday + 1 }));
 
     sendNotification(
-      'admin',
+      'super_admin',
       `📤 SMS রিপ্লাই প্রেরিত`,
       replyText,
       'sms'
@@ -2021,7 +2779,22 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const tax = totalVatTax;
 
     const discountAmount = Math.max(0, mrpTotal - subtotal);
-    const deliveryCalc = calculateCartDelivery(
+
+    // 1. Identify Customer & Dealer Zones first (strict Zone ID parity with CheckoutModal)
+    const initialCustomerZone = getZoneByUpazila(shippingAddress.upazila, shippingAddress.district, shippingAddress.division);
+    const firstItemProd = items[0]?.product || products.find((p) => p.id === items[0]?.productId);
+    const sameZoneDealer = firstItemProd ? getProductZoneDealer(firstItemProd, initialCustomerZone.zone_id) : undefined;
+    const primaryDealerZoneId = firstItemProd ? resolveProductPrimaryZoneId(firstItemProd) : undefined;
+    const initialDealerZone = sameZoneDealer?.zoneId
+      ? getZoneById(sameZoneDealer.zoneId) || initialCustomerZone
+      : primaryDealerZoneId
+      ? getZoneById(primaryDealerZoneId) || getZoneForDealer({ upazila: firstItemProd?.upazila, district: firstItemProd?.district })
+      : firstItemProd?.upazila || firstItemProd?.district
+      ? getZoneForDealer({ upazila: firstItemProd.upazila, district: firstItemProd.district })
+      : initialCustomerZone;
+    const isSameCustomerDealerZone = isSameZone(initialDealerZone.zone_id, initialCustomerZone.zone_id);
+
+    const withinZoneCalc = calculateCartDelivery(
       items.map((it) => ({
         product: (it.product || products.find((p) => p.id === it.productId) || it) as Product,
         selectedVariant: it.selectedVariant,
@@ -2031,68 +2804,86 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       products,
       products,
       shippingAddress.distanceKm,
-      deliveryConfig
+      deliveryConfig,
+      undefined,
+      { pricingCategoryOverride: isSameCustomerDealerZone ? 'WITHIN_ZONE' : 'OUT_OF_ZONE' }
     );
-    const shippingCharge = deliveryCalc.totalDeliveryCost !== undefined ? deliveryCalc.totalDeliveryCost : 60;
+
+    // 2. Run Zone-Based Dealer, Stock, Same-Zone Rider & Out-of-Zone Fallback Orchestrator
+    const routing = resolveZoneOrderRouting({
+      customerAddress: shippingAddress,
+      cartItems: items,
+      products,
+      allUsers: users || [],
+      warehouses: warehouses || [],
+      dealerPoints: deliveryConfig?.dealerPoints || [],
+      activeOrders: orders || [],
+      deliveryConfig,
+      totalWeightKg: withinZoneCalc.totalWeightKg,
+      deliveryMode: withinZoneCalc.deliverySnapshot?.deliveryMode
+    });
+
+    const outOfZoneCalc =
+      routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED'
+        ? calculateCartDelivery(
+            items.map((it) => ({
+              product: (it.product || products.find((p) => p.id === it.productId) || it) as Product,
+              selectedVariant: it.selectedVariant,
+              quantity: it.quantity
+            })),
+            shippingAddress,
+            products,
+            products,
+            shippingAddress.distanceKm,
+            deliveryConfig,
+            undefined,
+            { pricingCategoryOverride: 'OUT_OF_ZONE' }
+          )
+        : withinZoneCalc;
+
+    // Customer is initially charged only Within-Zone delivery charge (or configured Out-of-Zone charge if dealer is cross-zone);
+    // Out-of-Zone rider extra fee requires Officer Approval + Customer Consent.
+    const shippingCharge = withinZoneCalc.totalDeliveryCost !== undefined ? withinZoneCalc.totalDeliveryCost : 50;
     const platformFee = 0;
-    const checkoutSubtotal = subtotal + shippingCharge + (items.some(it => it.vatTaxMode === 'excluded') ? tax : 0);
-    const paymentChargeResult = calculatePaymentCharge(checkoutSubtotal, paymentMethod);
-    const paymentCharge = paymentChargeResult.charge;
+    const checkoutTotals = calculateCheckoutOrderTotals({
+      items: items.map((it) => ({
+        product: it.product || products.find((p) => p.id === it.productId),
+        selectedVariant: it.selectedVariant,
+        quantity: it.quantity
+      })),
+      shippingCharge,
+      paymentMethod,
+      couponDiscount: directOrder ? 0 : couponDiscountAmount,
+      customPaymentCharges: getStoredPaymentCharges()
+    });
+    const paymentCharge = checkoutTotals.paymentCharge;
     const effectiveCashback = cashbackEarned + (directOrder ? 0 : couponDiscountAmount);
-    const grandTotal = Number((checkoutSubtotal + paymentCharge - (directOrder ? 0 : couponDiscountAmount)).toFixed(2));
+    const grandTotal = checkoutTotals.grandTotal;
+    subtotal = checkoutTotals.sellingPriceTotal;
+    mrpTotal = checkoutTotals.mrpTotal;
+    pvEarned = checkoutTotals.totalPv;
 
-    // Dynamic Logistics Calculation
-    const logistics = calculateNearestLogistics(shippingAddress);
+    const logistics = routing.logistics;
+    const customerZone = routing.customerZone || initialCustomerZone;
+    const dealerZone = routing.dealerZone || initialDealerZone;
 
-    // Resolve Role Routing Assignments based on Service Address
-    let assignedOpPartnerId = 'usr-partner-05';
-    let assignedOpPartnerName = 'ঢাকা সেন্ট্রাল হাব অপারেশন্স পার্টনার (WH-DHK-01)';
-    
-    if (shippingAddress.division === 'চট্টগ্রাম') {
-      assignedOpPartnerId = 'usr-partner-ctg';
-      assignedOpPartnerName = 'চট্টগ্রাম ডিভিশনাল অপারেশন্স পার্টনার (WH-CTG-02)';
-    } else if (shippingAddress.division === 'রাজশাহী') {
-      assignedOpPartnerId = 'usr-partner-raj';
-      assignedOpPartnerName = 'রাজশাহী ডিভিশনাল অপারেশন্স পার্টনার (WH-RAJ-03)';
-    }
+    const assignedOpPartnerId = logistics.opPartnerId || 'usr-partner-05';
+    const assignedOpPartnerName = logistics.opPartnerName || 'জোন অপারেশন্স অফিস';
+    const assignedDealerId = logistics.dealerId || logistics.vendorId || firstItemProd?.dealer_id || 'usr-vendor-04';
+    const assignedDealerName = logistics.dealerName || logistics.vendorShopName || firstItemProd?.dealer_name || 'জোন ডিলার';
+    const assignedDealerShopName = logistics.dealerShopName || logistics.vendorShopName || firstItemProd?.dealer_shop_name || 'Apon Bazar আউটলেট';
 
-    let assignedDealerId = 'usr-vendor-04';
-    let assignedDealerName = 'Apon Bazar প্রাইম শপ - ঢাকা আউটলেট';
-    let assignedDealerShopName = 'Apon Bazar ডিলার শপ - ঢাকা';
+    const assignedDeliveryRiderId = routing.routingOutcome === 'SAME_ZONE_ASSIGNED' ? (logistics.riderId || '') : '';
+    const assignedDeliveryRiderName =
+      routing.routingOutcome === 'SAME_ZONE_ASSIGNED' && logistics.riderId
+        ? `${logistics.riderName} (${logistics.riderVehicle || 'মোটরসাইকেল'})`
+        : logistics.riderName || 'রাইডার পাওয়া যায়নি';
+    const assignedDeliveryRiderPhone = routing.routingOutcome === 'SAME_ZONE_ASSIGNED' ? (logistics.riderPhone || '') : '';
 
-    if (shippingAddress.division === 'চট্টগ্রাম') {
-      assignedDealerId = 'usr-vendor-ctg';
-      assignedDealerName = 'Apon Bazar চট্টগ্রাম পোর্ট সিটি আউটলেট';
-      assignedDealerShopName = 'Apon Bazar ডিলার শপ - চট্টগ্রাম';
-    } else if (shippingAddress.division === 'রাজশাহী') {
-      assignedDealerId = 'usr-vendor-raj';
-      assignedDealerName = 'Apon Bazar রাজশাহী সাহেব বাজার আউটলেট';
-      assignedDealerShopName = 'Apon Bazar ডিলার শপ - রাজশাহী';
-    }
-
-    // Dynamic Rider Assignment: Automatically select nearest eligible rider, or fallback to 'রাইডার পাওয়া যায়নি'
-    let assignedDeliveryRiderId = '';
-    let assignedDeliveryRiderName = 'রাইডার পাওয়া যায়নি';
-    let assignedDeliveryRiderPhone = '';
-
-    if (logistics && logistics.nearestRider) {
-      assignedDeliveryRiderId = logistics.nearestRider.id || '';
-      assignedDeliveryRiderName = `${logistics.nearestRider.name} (${logistics.nearestRider.vehicle || 'মোটরসাইকেল'})`;
-      assignedDeliveryRiderPhone = logistics.nearestRider.phone || '';
-    }
-
-    // Random 4-digit OTP for delivery confirmation
     const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
     const orderId = `ORD-2026-${Math.floor(10000 + Math.random() * 90000)}`;
     const invoiceNumber = `INV-${orderId}`;
     const createdAtStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
-
-    // Customer Delivery Zone & Dealer Zone Snapshot (1 Upazila = 1 Zone)
-    const customerZone = getZoneByUpazila(shippingAddress.upazila, shippingAddress.district, shippingAddress.division);
-    const firstItemProd = items[0]?.product;
-    const dealerZone = firstItemProd?.zone_id
-      ? getZoneById(firstItemProd.zone_id) || getZoneForDealer({ upazila: firstItemProd.upazila, district: firstItemProd.district })
-      : getZoneForDealer({ upazila: firstItemProd?.upazila, district: firstItemProd?.district });
 
     const zoneSnapshot = createOrderZoneSnapshot(
       dealerZone,
@@ -2101,13 +2892,67 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         dealerId: firstItemProd?.dealer_id || assignedDealerId,
         dealerName: firstItemProd?.dealer_name || assignedDealerName,
         dealerShopName: firstItemProd?.dealer_shop_name || assignedDealerShopName,
-        dealerAddress: firstItemProd?.dealer_address || `${dealerZone.upazila_name}, ${dealerZone.district_name}`
+        dealerAddress: firstItemProd?.dealer_address || logistics.vendorAddress || `${dealerZone.upazila_name}, ${dealerZone.district_name}`
       },
       shippingCharge
     );
 
-    // Resolve Operation Office for this delivery zone
     const operationOffice = getOperationOfficeSummary(dealerZone.zone_id || customerZone.zone_id);
+
+    const outOfZoneReq: OutOfZoneDeliveryRequest | undefined =
+      routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' || routing.routingOutcome === 'PENDING_NO_RIDER'
+        ? {
+            id: `ooz-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+            orderId,
+            status: routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' ? 'pending_officer_approval' : 'pending_no_rider',
+            customerZoneId: customerZone.zone_id,
+            customerZoneName: customerZone.zone_name_bn,
+            dealerZoneId: dealerZone.zone_id,
+            dealerZoneName: dealerZone.zone_name_bn,
+            sameZoneUnavailableReason: routing.sameZoneUnavailableReason || 'এই জোনে কোনো ফ্রি রাইডার নেই',
+            candidateRiderId: routing.candidateOutOfZoneRider?.riderId,
+            candidateRiderName: routing.candidateOutOfZoneRider?.riderName,
+            candidateRiderPhone: routing.candidateOutOfZoneRider?.riderPhone,
+            candidateRiderVehicle: routing.candidateOutOfZoneRider?.riderVehicle,
+            candidateRiderZoneId: routing.candidateOutOfZoneRider?.matchedZoneId,
+            candidateRiderZoneName: routing.candidateOutOfZoneRider?.matchedZoneName,
+            candidateRiderDistanceKm: routing.candidateOutOfZoneRider?.riderDistanceKm,
+            standardWithinZoneCharge: shippingCharge,
+            outOfZoneCharge: outOfZoneCalc.totalDeliveryCost,
+            additionalChargeAmount: Math.max(0, Number((outOfZoneCalc.totalDeliveryCost - shippingCharge).toFixed(2))),
+            pricingCategory: routing.deliveryCategory,
+            rateBreakdown: outOfZoneCalc.deliverySnapshot?.rateBreakdown,
+            createdAt: createdAtStr,
+            updatedAt: createdAtStr
+          }
+        : undefined;
+
+    const assignmentLock: AssignmentLock | undefined = assignedDeliveryRiderId
+      ? { lockedRiderId: assignedDeliveryRiderId, lockedAt: createdAtStr, lockedBy: currentUser?.id || 'system', version: 1 }
+      : undefined;
+
+    const initialAuditEntry: ZoneRoutingAuditEntry = {
+      id: `zaudit-${Date.now()}`,
+      timestamp: createdAtStr,
+      action:
+        routing.routingOutcome === 'SAME_ZONE_ASSIGNED'
+          ? 'SAME_ZONE_AUTO_ASSIGNED'
+          : routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED'
+          ? 'OUT_OF_ZONE_REQUEST_CREATED'
+          : 'RIDER_UNAVAILABLE_PENDING',
+      actorId: currentUser?.id || 'cust-1',
+      actorName: currentUser?.fullName || 'গ্রাহক',
+      actorRole: currentUser?.primaryRole || 'customer',
+      zoneId: customerZone.zone_id,
+      riderId: assignedDeliveryRiderId || routing.candidateOutOfZoneRider?.riderId,
+      newStatus: outOfZoneReq?.status || 'same_zone_assigned',
+      details:
+        routing.routingOutcome === 'SAME_ZONE_ASSIGNED'
+          ? `${customerZone.zone_name_bn} জোনে একই জোনের ডিলার ও রাইডার (${assignedDeliveryRiderName}) স্বয়ংক্রিয়ভাবে নিযুক্ত হয়েছে।`
+          : routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED'
+          ? `${customerZone.zone_name_bn} জোনে ফ্রি রাইডার না থাকায় Out-of-Zone অনুরোধ তৈরি হয়েছে (অফিসার অনুমোদন অপেক্ষমাণ)।`
+          : `${customerZone.zone_name_bn} ও আশেপাশের কোনো জোনে ফ্রি রাইডার পাওয়া যায়নি।`
+    };
 
     const routingAssignmentObj = {
       opPartnerId: assignedOpPartnerId,
@@ -2118,10 +2963,10 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       deliveryRiderId: assignedDeliveryRiderId,
       deliveryRiderName: assignedDeliveryRiderName,
       deliveryRiderPhone: assignedDeliveryRiderPhone,
-      routedDivision: shippingAddress.division || 'ঢাকা',
-      routedDistrict: shippingAddress.district || 'ঢাকা',
-      routedUpazila: shippingAddress.upazila || 'মিরপুর',
-      routedUnionOrArea: shippingAddress.unionName || shippingAddress.area || 'মিরপুর-১০',
+      routedDivision: shippingAddress.division || customerZone.division_name,
+      routedDistrict: shippingAddress.district || customerZone.district_name,
+      routedUpazila: shippingAddress.upazila || customerZone.upazila_name,
+      routedUnionOrArea: shippingAddress.unionName || shippingAddress.area || customerZone.upazila_name,
       latitude: shippingAddress.latitude,
       longitude: shippingAddress.longitude,
       routedAt: createdAtStr
@@ -2141,7 +2986,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         shippingAddress,
         items,
         mrpTotal,
-        subtotal: mrpTotal,
+        subtotal,
         subtotalExclTax,
         subtotalInclTax,
         totalVatTax,
@@ -2158,11 +3003,13 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         otpCode,
         orderStatus: 'placed',
         routingAssignment: routingAssignmentObj,
-        deliverySnapshot: deliveryCalc.deliverySnapshot,
+        deliverySnapshot: withinZoneCalc.deliverySnapshot,
         zoneSnapshot,
         operationOffice,
         reassignmentHistory: [],
-        riderAcceptanceStatus: assignedDeliveryRiderId ? 'pending' : 'rejected'
+        riderAcceptanceStatus: assignedDeliveryRiderId ? 'pending' : 'rejected',
+        deliveryCategory: routing.deliveryCategory,
+        outOfZoneDeliveryRequest: outOfZoneReq
       },
       userId: currentUser?.id || 'cust-1',
       customerName: currentUser?.fullName || 'সম্মানিত গ্রাহক',
@@ -2171,7 +3018,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       shippingAddress,
       items,
       mrpTotal,
-      subtotal: mrpTotal,
+      subtotal,
       subtotalExclTax,
       subtotalInclTax,
       totalVatTax,
@@ -2188,12 +3035,16 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       cashbackEarned: effectiveCashback,
       paymentMethod,
       paymentStatus: paymentMethod === 'cod' ? 'unpaid' : 'paid',
-      orderStatus: 'placed', // Step 1: ORDER PLACED
+      orderStatus: 'placed',
       orderChannel: 'website',
       customerId: currentUser?.id ? `CUST-${currentUser.id.slice(-5)}` : 'CUST-WEB-01',
-      deliverySnapshot: deliveryCalc.deliverySnapshot,
+      deliveryCategory: routing.deliveryCategory,
+      deliverySnapshot: withinZoneCalc.deliverySnapshot,
       zoneSnapshot,
       operationOffice,
+      outOfZoneDeliveryRequest: outOfZoneReq,
+      assignmentLock,
+      routingAuditLogs: [initialAuditEntry],
       reassignmentHistory: [],
       riderAcceptanceStatus: assignedDeliveryRiderId ? 'pending' : 'rejected',
       riderAssignedAt: createdAtStr,
@@ -2214,7 +3065,12 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedByUserId: currentUser?.id || 'cust-1',
           updatedByUserName: currentUser?.fullName || 'সম্মানিত গ্রাহক',
           timestamp: createdAtStr,
-          notes: 'Customer placed order - Auto Location-Routed Invoice Generated'
+          notes:
+            routing.routingOutcome === 'SAME_ZONE_ASSIGNED'
+              ? `Order placed - Auto Zone-Routed (${customerZone.zone_name_bn})`
+              : routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED'
+              ? `Order placed - Out-of-Zone Rider Approval Pending (${customerZone.zone_name_bn})`
+              : `Order placed - Rider Shortage Pending (${customerZone.zone_name_bn})`
         }
       ],
       otpCode,
@@ -2225,55 +3081,23 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updatedAt: createdAtStr
     };
 
-    // Deduplicate: Ensure no duplicate order with same Order ID exists
     setOrders((prev) => {
       const exists = prev.some((o) => o.id === newOrder.id);
       if (exists) return prev;
       return [newOrder, ...prev];
     });
 
-    // Reward cashback if instant digital wallet payment
-    if (cashbackEarned > 0) {
-      // Cashback processed for order
-    }
-
-    // Send notifications to Customer, Operations Partner, Dealer, Rider, Admin & Super Admin
-    sendNotification(
-      currentUser?.id || 'cust-1',
-      'অর্ডার ও ইনভয়েস কনফার্মড!',
-      `আপনার নতুন অর্ডার ${newOrder.id} (Invoice: ${invoiceNumber}) সফলভাবে সম্পন্ন হয়েছে। ইনভয়েস PDF সংরক্ষিত হয়েছে।`,
-      'in_app'
-    );
-
-    // Notify assigned Operations Partner
-    if (assignedOpPartnerId) {
-      sendNotification(
-        assignedOpPartnerId,
-        `নতুন লোকেশন-রাউটেড অর্ডার #${newOrder.id}`,
-        `গ্রাহক ${newOrder.customerName} (${shippingAddress.district}, ${shippingAddress.upazila}) একটি নতুন অর্ডার করেছে। ইনভয়েস অটো-জেনারেটেড।`,
-        'in_app'
-      );
-    }
-
-    // Notify assigned Dealer
-    if (assignedDealerId) {
-      sendNotification(
-        assignedDealerId,
-        `নতুন ডিলার প্রোডাক্ট অর্ডার #${newOrder.id}`,
-        `আপনার আউটলেটের আওতায় নতুন ইনভয়েস ${invoiceNumber} তৈরি হয়েছে।`,
-        'in_app'
-      );
-    }
-
-    // Notify assigned Delivery Rider
-    if (assignedDeliveryRiderId) {
-      sendNotification(
-        assignedDeliveryRiderId,
-        `নতুন রাইডার পার্সেল অ্যাসাইনমেন্ট #${newOrder.id}`,
-        `গন্তব্য: ${shippingAddress.upazila}, ${shippingAddress.unionName || shippingAddress.area}। OTP: ${otpCode}।`,
-        'in_app'
-      );
-    }
+    emitRoutingNotifications({
+      orderId: newOrder.id,
+      invoiceNumber,
+      customerUserId: currentUser?.id || 'cust-1',
+      customerName: newOrder.customerName,
+      shippingAddress,
+      routing,
+      outOfZoneRequest: outOfZoneReq,
+      otpCode,
+      grandTotal
+    });
 
     if (!directOrder) {
       clearCart();
@@ -2391,17 +3215,30 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
 
     const mrpTotal = items.reduce((sum, item) => sum + (item.mrp || item.unitPrice) * item.quantity, 0);
-    const subtotal = mrpTotal;
+    const sellingTotal = items.reduce((sum, item) => sum + (item.totalPrice ?? (item.unitPrice * item.quantity)), 0);
+    const subtotal = sellingTotal;
     const pvEarned = items.reduce((sum, item) => sum + (item.pv || 0) * item.quantity, 0);
-    const cashbackEarned = Math.round(mrpTotal * 0.02); // 2% special instant cashback
+    const cashbackEarned = Math.round(sellingTotal * 0.02); // 2% special instant cashback
 
     const totalVatTax = round2(items.reduce((sum, it) => sum + (it.totalVatTax || 0), 0));
     const subtotalExclTax = round2(items.reduce((sum, it) => sum + ((it.sellingPriceExclTax || 0) * (it.quantity || 1)), 0));
     const subtotalInclTax = round2(items.reduce((sum, it) => sum + ((it.sellingPriceInclTax || 0) * (it.quantity || 1)), 0));
     const tax = totalVatTax;
-    
-    // Dynamic Delivery Calculation & Snapshot Generation
-    const deliveryCalc = calculateCartDelivery(
+
+    const initialCustomerZone = getZoneByUpazila(shippingAddress.upazila, shippingAddress.district, shippingAddress.division);
+    const firstItemProd = items[0]?.product || products.find((p) => p.id === items[0]?.productId);
+    const sameZoneDealer = firstItemProd ? getProductZoneDealer(firstItemProd, initialCustomerZone.zone_id) : undefined;
+    const primaryDealerZoneId = firstItemProd ? resolveProductPrimaryZoneId(firstItemProd) : undefined;
+    const initialDealerZone = sameZoneDealer?.zoneId
+      ? getZoneById(sameZoneDealer.zoneId) || initialCustomerZone
+      : primaryDealerZoneId
+      ? getZoneById(primaryDealerZoneId) || getZoneForDealer({ upazila: firstItemProd?.upazila, district: firstItemProd?.district })
+      : firstItemProd?.upazila || firstItemProd?.district
+      ? getZoneForDealer({ upazila: firstItemProd.upazila, district: firstItemProd.district })
+      : initialCustomerZone;
+    const isSameCustomerDealerZone = isSameZone(initialDealerZone.zone_id, initialCustomerZone.zone_id);
+
+    const withinZoneCalc = calculateCartDelivery(
       items.map((it) => ({
         product: (it.product || products.find((p) => p.id === it.productId) || it) as Product,
         selectedVariant: it.selectedVariant,
@@ -2411,63 +3248,70 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       products,
       products,
       shippingAddress.distanceKm,
-      deliveryConfig
+      deliveryConfig,
+      undefined,
+      { pricingCategoryOverride: isSameCustomerDealerZone ? 'WITHIN_ZONE' : 'OUT_OF_ZONE' }
     );
-    const shippingCharge = deliveryCalc.totalDeliveryCost !== undefined ? deliveryCalc.totalDeliveryCost : 60;
+
+    const routing = resolveZoneOrderRouting({
+      customerAddress: shippingAddress,
+      cartItems: items,
+      products,
+      allUsers: users || [],
+      warehouses: warehouses || [],
+      dealerPoints: deliveryConfig?.dealerPoints || [],
+      activeOrders: orders || [],
+      deliveryConfig,
+      totalWeightKg: withinZoneCalc.totalWeightKg,
+      deliveryMode: withinZoneCalc.deliverySnapshot?.deliveryMode
+    });
+
+    const outOfZoneCalc =
+      routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED'
+        ? calculateCartDelivery(
+            items.map((it) => ({
+              product: (it.product || products.find((p) => p.id === it.productId) || it) as Product,
+              selectedVariant: it.selectedVariant,
+              quantity: it.quantity
+            })),
+            shippingAddress,
+            products,
+            products,
+            shippingAddress.distanceKm,
+            deliveryConfig,
+            undefined,
+            { pricingCategoryOverride: 'OUT_OF_ZONE' }
+          )
+        : withinZoneCalc;
+
+    const shippingCharge = withinZoneCalc.totalDeliveryCost !== undefined ? withinZoneCalc.totalDeliveryCost : 50;
     const checkoutSubtotal = subtotal + shippingCharge + (items.some(it => it.vatTaxMode === 'excluded') ? tax : 0);
-    const paymentChargeResult = calculatePaymentCharge(checkoutSubtotal, paymentMethod);
+    const paymentChargeResult = calculatePaymentCharge(checkoutSubtotal, paymentMethod, getStoredPaymentCharges());
     const paymentCharge = paymentChargeResult.charge;
     const grandTotal = Number((checkoutSubtotal + paymentCharge - cashbackEarned).toFixed(2));
 
-    // Dynamic Logistics Calculation
-    const logistics = calculateNearestLogistics(shippingAddress);
+    const logistics = routing.logistics;
+    const customerZone = routing.customerZone || initialCustomerZone;
+    const dealerZone = routing.dealerZone || initialDealerZone;
 
-    // Resolve Role Routing Assignments
-    let assignedOpPartnerId = 'usr-partner-05';
-    let assignedOpPartnerName = 'ঢাকা সেন্ট্রাল হাব অপারেশন্স পার্টনার (WH-DHK-01)';
-    if (shippingAddress.division === 'চট্টগ্রাম') {
-      assignedOpPartnerId = 'usr-partner-ctg';
-      assignedOpPartnerName = 'চট্টগ্রাম ডিভিশনাল অপারেশন্স পার্টনার (WH-CTG-02)';
-    } else if (shippingAddress.division === 'রাজশাহী') {
-      assignedOpPartnerId = 'usr-partner-raj';
-      assignedOpPartnerName = 'রাজশাহী ডিভিশনাল অপারেশন্স পার্টনার (WH-RAJ-03)';
-    }
+    const assignedOpPartnerId = logistics.opPartnerId || 'usr-partner-05';
+    const assignedOpPartnerName = logistics.opPartnerName || 'জোন অপারেশন্স অফিস';
+    const assignedDealerId = logistics.dealerId || logistics.vendorId || firstItemProd?.dealer_id || 'usr-vendor-04';
+    const assignedDealerName = logistics.dealerName || logistics.vendorShopName || firstItemProd?.dealer_name || 'জোন ডিলার';
+    const assignedDealerShopName = logistics.dealerShopName || logistics.vendorShopName || firstItemProd?.dealer_shop_name || 'Apon Bazar আউটলেট';
 
-    let assignedDealerId = 'usr-vendor-04';
-    let assignedDealerName = 'Apon Bazar প্রাইম শপ - ঢাকা আউটলেট';
-    let assignedDealerShopName = 'Apon Bazar ডিলার শপ - ঢাকা';
-    if (shippingAddress.division === 'চট্টগ্রাম') {
-      assignedDealerId = 'usr-vendor-ctg';
-      assignedDealerName = 'Apon Bazar চট্টগ্রাম পোর্ট সিটি আউটলেট';
-      assignedDealerShopName = 'Apon Bazar ডিলার শপ - চট্টগ্রাম';
-    } else if (shippingAddress.division === 'রাজশাহী') {
-      assignedDealerId = 'usr-vendor-raj';
-      assignedDealerName = 'Apon Bazar রাজশাহী সাহেব বাজার আউটলেট';
-      assignedDealerShopName = 'Apon Bazar ডিলার শপ - রাজশাহী';
-    }
-
-    // Dynamic Rider Assignment: Automatically select nearest eligible rider, or fallback to 'রাইডার পাওয়া যায়নি'
-    let assignedDeliveryRiderId = '';
-    let assignedDeliveryRiderName = 'রাইডার পাওয়া যায়নি';
-    let assignedDeliveryRiderPhone = '';
-
-    if (logistics && logistics.nearestRider) {
-      assignedDeliveryRiderId = logistics.nearestRider.id || '';
-      assignedDeliveryRiderName = `${logistics.nearestRider.name} (${logistics.nearestRider.vehicle || 'মোটরসাইকেল'})`;
-      assignedDeliveryRiderPhone = logistics.nearestRider.phone || '';
-    }
+    const assignedDeliveryRiderId = routing.routingOutcome === 'SAME_ZONE_ASSIGNED' ? (logistics.riderId || '') : '';
+    const assignedDeliveryRiderName =
+      routing.routingOutcome === 'SAME_ZONE_ASSIGNED' && logistics.riderId
+        ? `${logistics.riderName} (${logistics.riderVehicle || 'মোটরসাইকেল'})`
+        : logistics.riderName || 'রাইডার পাওয়া যায়নি';
+    const assignedDeliveryRiderPhone = routing.routingOutcome === 'SAME_ZONE_ASSIGNED' ? (logistics.riderPhone || '') : '';
 
     const channelPrefix = channel === 'whatsapp' ? 'WA' : (channel === 'messenger' ? 'MSG' : (channel === 'sms' ? 'SMS' : (channel === 'voice_call' ? 'VOC' : 'WEB')));
     const orderId = `ORD-${channelPrefix}-${Math.floor(10000 + Math.random() * 90000)}`;
     const invoiceNumber = `INV-${orderId}`;
     const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
     const createdAtStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
-
-    const customerZone = getZoneByUpazila(shippingAddress.upazila, shippingAddress.district, shippingAddress.division);
-    const firstItemProd = items[0]?.product;
-    const dealerZone = firstItemProd?.zone_id
-      ? getZoneById(firstItemProd.zone_id) || getZoneForDealer({ upazila: firstItemProd.upazila, district: firstItemProd.district })
-      : getZoneForDealer({ upazila: firstItemProd?.upazila, district: firstItemProd?.district });
 
     const zoneSnapshot = createOrderZoneSnapshot(
       dealerZone,
@@ -2476,11 +3320,43 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         dealerId: firstItemProd?.dealer_id || assignedDealerId,
         dealerName: firstItemProd?.dealer_name || assignedDealerName,
         dealerShopName: firstItemProd?.dealer_shop_name || assignedDealerShopName,
-        dealerAddress: firstItemProd?.dealer_address || `${dealerZone.upazila_name}, ${dealerZone.district_name}`
+        dealerAddress: firstItemProd?.dealer_address || logistics.vendorAddress || `${dealerZone.upazila_name}, ${dealerZone.district_name}`
       },
       shippingCharge
     );
     const operationOffice = getOperationOfficeSummary(dealerZone.zone_id || customerZone.zone_id);
+
+    const outOfZoneReq: OutOfZoneDeliveryRequest | undefined =
+      routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' || routing.routingOutcome === 'PENDING_NO_RIDER'
+        ? {
+            id: `ooz-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+            orderId,
+            status: routing.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' ? 'pending_officer_approval' : 'pending_no_rider',
+            customerZoneId: customerZone.zone_id,
+            customerZoneName: customerZone.zone_name_bn,
+            dealerZoneId: dealerZone.zone_id,
+            dealerZoneName: dealerZone.zone_name_bn,
+            sameZoneUnavailableReason: routing.sameZoneUnavailableReason || 'এই জোনে কোনো ফ্রি রাইডার নেই',
+            candidateRiderId: routing.candidateOutOfZoneRider?.riderId,
+            candidateRiderName: routing.candidateOutOfZoneRider?.riderName,
+            candidateRiderPhone: routing.candidateOutOfZoneRider?.riderPhone,
+            candidateRiderVehicle: routing.candidateOutOfZoneRider?.riderVehicle,
+            candidateRiderZoneId: routing.candidateOutOfZoneRider?.matchedZoneId,
+            candidateRiderZoneName: routing.candidateOutOfZoneRider?.matchedZoneName,
+            candidateRiderDistanceKm: routing.candidateOutOfZoneRider?.riderDistanceKm,
+            standardWithinZoneCharge: shippingCharge,
+            outOfZoneCharge: outOfZoneCalc.totalDeliveryCost,
+            additionalChargeAmount: Math.max(0, Number((outOfZoneCalc.totalDeliveryCost - shippingCharge).toFixed(2))),
+            pricingCategory: routing.deliveryCategory,
+            rateBreakdown: outOfZoneCalc.deliverySnapshot?.rateBreakdown,
+            createdAt: createdAtStr,
+            updatedAt: createdAtStr
+          }
+        : undefined;
+
+    const assignmentLock: AssignmentLock | undefined = assignedDeliveryRiderId
+      ? { lockedRiderId: assignedDeliveryRiderId, lockedAt: createdAtStr, lockedBy: currentUser?.id || 'system', version: 1 }
+      : undefined;
 
     const routingAssignmentObj = {
       opPartnerId: assignedOpPartnerId,
@@ -2491,10 +3367,10 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       deliveryRiderId: assignedDeliveryRiderId,
       deliveryRiderName: assignedDeliveryRiderName,
       deliveryRiderPhone: assignedDeliveryRiderPhone,
-      routedDivision: shippingAddress.division || 'ঢাকা',
-      routedDistrict: shippingAddress.district || 'ঢাকা',
-      routedUpazila: shippingAddress.upazila || 'মিরপুর',
-      routedUnionOrArea: shippingAddress.unionName || shippingAddress.area || 'মিরপুর-১০',
+      routedDivision: shippingAddress.division || customerZone.division_name,
+      routedDistrict: shippingAddress.district || customerZone.district_name,
+      routedUpazila: shippingAddress.upazila || customerZone.upazila_name,
+      routedUnionOrArea: shippingAddress.unionName || shippingAddress.area || customerZone.upazila_name,
       latitude: shippingAddress.latitude,
       longitude: shippingAddress.longitude,
       routedAt: createdAtStr
@@ -2533,11 +3409,13 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         otpCode,
         orderStatus: 'placed',
         routingAssignment: routingAssignmentObj,
-        deliverySnapshot: deliveryCalc.deliverySnapshot,
+        deliverySnapshot: withinZoneCalc.deliverySnapshot,
         zoneSnapshot,
         operationOffice,
         reassignmentHistory: [],
-        riderAcceptanceStatus: assignedDeliveryRiderId ? 'pending' : 'rejected'
+        riderAcceptanceStatus: assignedDeliveryRiderId ? 'pending' : 'rejected',
+        deliveryCategory: routing.deliveryCategory,
+        outOfZoneDeliveryRequest: outOfZoneReq
       },
       userId: customerProfile.id,
       customerId: customerProfile.customerId,
@@ -2565,9 +3443,12 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       paymentMethod,
       paymentStatus: paymentMethod === 'cod' ? 'unpaid' : 'paid',
       orderStatus: 'placed',
-      deliverySnapshot: deliveryCalc.deliverySnapshot,
+      deliveryCategory: routing.deliveryCategory,
+      deliverySnapshot: withinZoneCalc.deliverySnapshot,
       zoneSnapshot,
       operationOffice,
+      outOfZoneDeliveryRequest: outOfZoneReq,
+      assignmentLock,
       reassignmentHistory: [],
       riderAcceptanceStatus: assignedDeliveryRiderId ? 'pending' : 'rejected',
       riderAssignedAt: createdAtStr,
@@ -2601,7 +3482,6 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     setOrders((prev) => [newOrder, ...prev]);
 
-    // Update customer's history
     setChannelCustomers((prev) =>
       prev.map((c) =>
         c.customerId === customerProfile.customerId || c.id === customerProfile.id
@@ -2614,12 +3494,17 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       )
     );
 
-    sendNotification(
-      currentUser?.id || 'admin',
-      `নতুন চ্যানেল অর্ডার (${channel.toUpperCase()}): #${newOrder.id}`,
-      `গ্রাহক: ${newOrder.customerName} (${customerProfile.customerId}) | মোট: ৳${grandTotal.toLocaleString()}`,
-      'in_app'
-    );
+    emitRoutingNotifications({
+      orderId: newOrder.id,
+      invoiceNumber,
+      customerUserId: customerProfile.id,
+      customerName: newOrder.customerName,
+      shippingAddress,
+      routing,
+      outOfZoneRequest: outOfZoneReq,
+      otpCode,
+      grandTotal
+    });
 
     addToast('অর্ডার কনফার্মড!', `চ্যানেল: ${channel.toUpperCase()} | অর্ডার আইডি: ${newOrder.id}`);
     return newOrder;
@@ -3036,8 +3921,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // 1. Update Global Discount (Whole Catalog)
   const updateGlobalDiscount = (newPercent: number) => {
     const isSuperAdminUser = currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     );
     if (!isSuperAdminUser) {
@@ -3128,8 +4012,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // 2. Update Category Discount
   const updateCategoryDiscount = (categoryKey: string, newPercent: number) => {
     const isSuperAdminUser = currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     );
     if (!isSuperAdminUser) {
@@ -3227,8 +4110,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Remove Category Discount (Revert to Global)
   const removeCategoryDiscount = (categoryKey: string) => {
     const isSuperAdminUser = currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     );
     if (!isSuperAdminUser) {
@@ -3292,8 +4174,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // 3. Update Product Discount (Individual Override)
   const updateProductDiscount = (productId: string, newPercent: number, override = true) => {
     const isSuperAdminUser = currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     );
     if (!isSuperAdminUser) {
@@ -3360,8 +4241,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Reset Product Discount to Inherited Level
   const resetProductDiscount = (productId: string) => {
     const isSuperAdminUser = currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     );
     if (!isSuperAdminUser) {
@@ -3438,8 +4318,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const resolvedDiscount = resolveApplicableDiscount(productData, discountSettings);
     
     const isSuperAdminUser = currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     );
 
@@ -3515,8 +4394,7 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const editProduct = (productId: string, updatedData: Partial<Product>) => {
     const isSuperAdminUser = currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     );
 
@@ -3781,6 +4659,9 @@ export const ECommerceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         riderAcceptOrder,
         riderRejectOrder,
         autoReassignOrderRider,
+        approveOutOfZoneRequest,
+        rejectOutOfZoneRequest,
+        respondToAdditionalDeliveryCharge,
         addCategory,
         editCategory,
         deleteCategory,

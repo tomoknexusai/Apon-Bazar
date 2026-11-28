@@ -11,6 +11,7 @@ import { useAuth, normalizeBDMobileNumber } from '../../context/AuthContext';
 import { useNetworkMarketing } from '../../context/NetworkMarketingContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { ServiceAddress } from '../../types';
+import { normalizeUserRole, getRoleVisibleName } from '../../lib/rbac';
 import { LocationPicker } from '../common/LocationPicker';
 import { ProfilePictureUploader } from './ProfilePictureUploader';
 import {
@@ -38,7 +39,9 @@ import {
   Hash,
   Sparkles,
   Camera,
-  RefreshCw
+  RefreshCw,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 
 interface NetworkMemberProfileModalProps {
@@ -61,11 +64,17 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
   isOpen,
   onClose
 }) => {
-  const { currentUser, allUsers, updateProfile, updateServiceAddress, refreshCurrentUserProfile } = useAuth();
+  const { currentUser, allUsers, updateProfile, updateServiceAddress, refreshCurrentUserProfile, changeOwnPassword } = useAuth();
   const { currentMember, ownCompanyMemberId, updateMemberProfile } = useNetworkMarketing();
   const { language, t } = useLanguage();
 
   const [isEditing, setIsEditing] = useState(false);
+  const [showPasswordSection, setShowPasswordSection] = useState(false);
+  const [modalCurrentPwd, setModalCurrentPwd] = useState('');
+  const [modalNewPwd, setModalNewPwd] = useState('');
+  const [modalConfirmPwd, setModalConfirmPwd] = useState('');
+  const [showModalPwd, setShowModalPwd] = useState(false);
+  const [isSavingPwd, setIsSavingPwd] = useState(false);
 
   // Form State
   const [fullName, setFullName] = useState(currentUser?.fullName || '');
@@ -95,6 +104,7 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
   const [dealerZoneId, setDealerZoneId] = useState<string>(() =>
     resolveDealerZone(currentUser).zone_id
   );
+  const [zoneSyncCounter, setZoneSyncCounter] = useState<number>(0);
 
   // Validation & OTP State
   const [errorMessage, setErrorMessage] = useState('');
@@ -126,7 +136,10 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
     setVehicleRegNumber(currentUser.vehicleRegNumber || '');
     setDrivingLicenseNumber(currentUser.drivingLicenseNumber || '');
     if (currentUser.mandatoryAddress) {
-      setAddress(currentUser.mandatoryAddress);
+      setAddress({
+        ...currentUser.mandatoryAddress,
+        shopName: currentUser.mandatoryAddress.shopName || currentUser.shopName || ''
+      });
     }
     setDealerZoneId(resolveDealerZone(currentUser).zone_id);
   }, [
@@ -152,20 +165,8 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
 
   if (!isOpen || !currentUser) return null;
 
-  const roleBadgeLabel =
-    currentUser.primaryRole === 'super_admin'
-      ? 'Super Admin'
-      : currentUser.primaryRole === 'admin'
-      ? 'Admin'
-      : currentUser.primaryRole === 'dealer' || currentUser.primaryRole === 'vendor'
-      ? 'Dealer / Vendor'
-      : currentUser.primaryRole === 'delivery_rider' || currentUser.primaryRole === 'rider'
-      ? 'Delivery Rider'
-      : currentUser.primaryRole === 'operations_partner' || currentUser.primaryRole === 'operations_officer'
-      ? 'Operations Partner'
-      : currentUser.isNetworkActive || currentUser.primaryRole === 'network_member'
-      ? 'Network Active Member'
-      : 'Customer';
+  const normalizedRole = normalizeUserRole(currentUser.primaryRole);
+  const roleBadgeLabel = getRoleVisibleName(normalizedRole, language === 'en' ? 'en' : 'bn');
 
   // Permanent Locked Values
   const permanentMemberId =
@@ -194,22 +195,18 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
       })
     : '—';
 
-  const isVendorOrDealer =
-    currentUser.primaryRole === 'vendor' ||
-    currentUser.primaryRole === 'dealer' ||
-    currentUser.primaryRole === 'vendor_dealer_shop';
-  const isDeliveryRider =
-    currentUser.primaryRole === 'delivery_rider' ||
-    currentUser.primaryRole === 'rider' ||
-    currentUser.primaryRole === 'delivery_man';
+  const isVendorOrDealer = normalizedRole === 'seller';
+  const isDeliveryRider = normalizedRole === 'delivery_rider';
   const locationUserType: 'customer' | 'vendor' | 'operations_partner' | 'delivery_rider' | 'admin' =
     isVendorOrDealer
       ? 'vendor'
       : isDeliveryRider
       ? 'delivery_rider'
-      : currentUser.primaryRole === 'operations_partner' || currentUser.primaryRole === 'operations_officer'
+      : normalizedRole === 'upazila_admin'
       ? 'operations_partner'
-      : currentUser.primaryRole === 'admin' || currentUser.primaryRole === 'super_admin'
+      : normalizedRole === 'super_admin' ||
+        normalizedRole === 'divisional_admin' ||
+        normalizedRole === 'district_admin'
       ? 'admin'
       : 'customer';
 
@@ -228,7 +225,16 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
     setVehicleType(currentUser.vehicleType || '');
     setVehicleRegNumber(currentUser.vehicleRegNumber || '');
     setDrivingLicenseNumber(currentUser.drivingLicenseNumber || '');
-    setAddress(currentUser.mandatoryAddress || DEFAULT_MODAL_ADDRESS);
+    const baseModalAddr = currentUser.mandatoryAddress
+      ? {
+          ...currentUser.mandatoryAddress,
+          shopName: currentUser.mandatoryAddress.shopName || currentUser.shopName || ''
+        }
+      : {
+          ...DEFAULT_MODAL_ADDRESS,
+          shopName: currentUser.shopName || ''
+        };
+    setAddress(baseModalAddr);
     setDealerZoneId(resolveDealerZone(currentUser).zone_id);
     setErrorMessage('');
     setSuccessMessage('');
@@ -263,6 +269,15 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
         language === 'bn'
           ? 'অনুগ্রহ করে একটি সঠিক ১১ ডিজিটের বাংলাদেশ মোবাইল নম্বর প্রদান করুন (যেমন: 017XXXXXXXX)।'
           : 'Please enter a valid 11-digit Bangladesh mobile number.'
+      );
+      return;
+    }
+
+    if (!address?.fullServiceAddress || !address.fullServiceAddress.trim()) {
+      setErrorMessage(
+        language === 'bn'
+          ? 'পূর্ণাঙ্গ ডেলিভারি ও সার্ভিস ঠিকানা প্রদান করা আবশ্যক। (Full Service Address is required.)'
+          : 'Full Service Address is required.'
       );
       return;
     }
@@ -340,6 +355,7 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
         ? {
             ...baseAddr,
             ...address,
+            fullServiceAddress: address.fullServiceAddress?.trim() || '',
             id: baseAddr.id,
             userId: currentUser.id,
             userType: locationUserType,
@@ -461,7 +477,7 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
                   {currentUser.fullName}
                 </h2>
                 <BadgeCheck className="w-4 h-4 text-emerald-500" />
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300">
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                   {roleBadgeLabel}
                 </span>
               </div>
@@ -648,7 +664,7 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
                     <MapPin className="w-3.5 h-3.5 text-emerald-500" />
                     <span>Mandatory Service Address</span>
                   </span>
-                  <p className="font-bold text-neutral-900 dark:text-white text-xs">
+                  <p className="font-bold text-neutral-900 dark:text-white text-xs whitespace-pre-line">
                     {currentUser.mandatoryAddress.fullServiceAddress ||
                       [
                         currentUser.mandatoryAddress.houseNo,
@@ -664,6 +680,105 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
                         .join(', ')}
                   </p>
                 </div>
+              )}
+            </div>
+
+            {/* Self-Service Password Update Accordion */}
+            <div className="p-4 bg-neutral-50 dark:bg-neutral-800/60 rounded-2xl border border-neutral-200 dark:border-neutral-700/80 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-emerald-600" />
+                  <span>{language === 'bn' ? 'পাসওয়ার্ড পরিবর্তন (Password Security)' : 'Password Security'}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPasswordSection((s) => !s);
+                    setErrorMessage('');
+                  }}
+                  className="px-3 py-1 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-200 font-bold rounded-lg text-[11px] cursor-pointer"
+                >
+                  {showPasswordSection ? (language === 'bn' ? 'বন্ধ করুন' : 'Hide') : (language === 'bn' ? 'পাসওয়ার্ড পরিবর্তন করুন' : 'Change Password')}
+                </button>
+              </div>
+
+              {showPasswordSection && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setErrorMessage('');
+                    setSuccessMessage('');
+                    const c = modalCurrentPwd.trim();
+                    const n = modalNewPwd.trim();
+                    const cf = modalConfirmPwd.trim();
+                    if (!c || n.length < 6) {
+                      setErrorMessage(language === 'bn' ? 'বর্তমান পাসওয়ার্ড ও কমপক্ষে ৬ অক্ষরের নতুন পাসওয়ার্ড দিন।' : 'Current password and new password (min 6 chars) required.');
+                      return;
+                    }
+                    if (n !== cf) {
+                      setErrorMessage(language === 'bn' ? 'নতুন পাসওয়ার্ড দুটির মধ্যে মিল নেই।' : 'New passwords do not match.');
+                      return;
+                    }
+                    setIsSavingPwd(true);
+                    try {
+                      const res = await changeOwnPassword(c, n);
+                      if (!res.success) {
+                        setErrorMessage(res.message);
+                        return;
+                      }
+                      setSuccessMessage(res.message || (language === 'bn' ? 'পাসওয়ার্ড স্থায়ীভাবে পরিবর্তন হয়েছে।' : 'Password changed successfully.'));
+                      setModalCurrentPwd('');
+                      setModalNewPwd('');
+                      setModalConfirmPwd('');
+                      setShowPasswordSection(false);
+                    } finally {
+                      setIsSavingPwd(false);
+                    }
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-neutral-200 dark:border-neutral-700"
+                >
+                  <input
+                    type={showModalPwd ? 'text' : 'password'}
+                    value={modalCurrentPwd}
+                    onChange={(e) => setModalCurrentPwd(e.target.value)}
+                    placeholder={language === 'bn' ? 'বর্তমান পাসওয়ার্ড' : 'Current Password'}
+                    required
+                    className="w-full bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                  />
+                  <input
+                    type={showModalPwd ? 'text' : 'password'}
+                    value={modalNewPwd}
+                    onChange={(e) => setModalNewPwd(e.target.value)}
+                    placeholder={language === 'bn' ? 'নতুন পাসওয়ার্ড (৬+)' : 'New Password (6+)'}
+                    required
+                    className="w-full bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                  />
+                  <input
+                    type={showModalPwd ? 'text' : 'password'}
+                    value={modalConfirmPwd}
+                    onChange={(e) => setModalConfirmPwd(e.target.value)}
+                    placeholder={language === 'bn' ? 'পুনরায় নতুন পাসওয়ার্ড' : 'Confirm Password'}
+                    required
+                    className="w-full bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                  />
+                  <div className="sm:col-span-3 flex items-center justify-between pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowModalPwd((v) => !v)}
+                      className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {showModalPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{showModalPwd ? 'Hide' : 'Show Passwords'}</span>
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingPwd}
+                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs cursor-pointer"
+                    >
+                      {isSavingPwd ? 'আপডেট হচ্ছে...' : 'পাসওয়ার্ড সেভ করুন'}
+                    </button>
+                  </div>
+                </form>
               )}
             </div>
 
@@ -941,6 +1056,7 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
                                 district: z.district_name,
                                 upazila: z.upazila_name
                               }));
+                              setZoneSyncCounter((c) => c + 1);
                             }
                           }}
                           className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl p-2.5 text-neutral-900 dark:text-white font-bold text-xs focus:ring-2 focus:ring-emerald-500"
@@ -1040,8 +1156,16 @@ export const NetworkMemberProfileModal: React.FC<NetworkMemberProfileModalProps>
               <LocationPicker
                 initialAddress={address}
                 userType={locationUserType}
+                syncTrigger={zoneSyncCounter}
                 onAddressChange={(updated) => {
                   setAddress((prev) => ({ ...prev, ...updated }));
+                  if (
+                    updated.fullServiceAddress?.trim() &&
+                    (errorMessage.includes('পূর্ণাঙ্গ ডেলিভারি ও সার্ভিস ঠিকানা') ||
+                      errorMessage.includes('Full Service Address is required'))
+                  ) {
+                    setErrorMessage('');
+                  }
                   if (isVendorOrDealer && (updated.upazila || updated.district)) {
                     const matched = getZoneByUpazila(updated.upazila, updated.district, updated.division);
                     if (matched) setDealerZoneId(matched.zone_id);

@@ -12,11 +12,17 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { UserRole } from '../../types';
-import { isImmutableSuperAdmin, validateBackendRoleAccess, getDashboardPathForRole } from '../../lib/rbac';
+import { UserRole, FINAL_ROLE_DEFINITIONS } from '../../types';
+import {
+  isImmutableSuperAdmin,
+  validateBackendRoleAccess,
+  getDashboardPathForRole,
+  normalizeUserRole
+} from '../../lib/rbac';
 import {
   Crown,
   Shield,
+  ShieldCheck,
   User,
   Network,
   Store,
@@ -24,19 +30,17 @@ import {
   Truck,
   ChevronDown,
   Check,
-  Sparkles,
   Landmark,
-  UserCheck
+  UserCheck,
+  Briefcase,
+  Headphones
 } from 'lucide-react';
 
 interface RoleDropdownOption {
   role: UserRole;
   labelEn: string;
   labelBn: string;
-  emoji: string;
   icon: React.ComponentType<{ className?: string }>;
-  accentColor: string;
-  badgeBg: string;
 }
 
 export const SuperAdminRoleDropdown: React.FC<{ className?: string }> = ({ className = '' }) => {
@@ -65,115 +69,93 @@ export const SuperAdminRoleDropdown: React.FC<{ className?: string }> = ({ class
     };
   }, []);
 
-  // Strict RBAC Authentication Verification: Founder or Super Admin
+  // Strict RBAC Authentication Verification: Super Admin Only
   const isSuperAdminVerified = Boolean(
     isLoggedIn &&
-    currentUser &&
-    (
-      isImmutableSuperAdmin(currentUser) ||
-      currentUser.primaryRole === 'super_admin' ||
-      currentUser.primaryRole === 'founder' ||
-      currentUser.roles?.includes('super_admin') ||
-      currentUser.roles?.includes('founder')
-    )
+      currentUser &&
+      (isImmutableSuperAdmin(currentUser) ||
+        normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
+        currentUser.roles?.some((r) => normalizeUserRole(r) === 'super_admin'))
   );
 
-  // If not authenticated Super Admin / Founder, strictly reject rendering
+  // If not authenticated Super Admin, strictly reject rendering
   if (!isSuperAdminVerified || !currentUser) {
     return null;
   }
 
-  // Complete Role Dropdown Options
+  // Strictly the Approved Roles ONLY
   const roleOptions: RoleDropdownOption[] = [
     {
-      role: 'founder',
-      labelEn: 'Founder & MD',
-      labelBn: 'ফাউন্ডার ও নির্বাহী ড্যাশবোর্ড',
-      emoji: '🌟',
-      icon: Sparkles,
-      accentColor: 'text-amber-300',
-      badgeBg: 'bg-amber-500/20 text-amber-300 border-amber-500/40 ring-1 ring-amber-400/50'
-    },
-    {
       role: 'super_admin',
-      labelEn: 'Super Admin',
-      labelBn: 'সুপার অ্যাডমিন',
-      emoji: '👑',
-      icon: Crown,
-      accentColor: 'text-amber-400',
-      badgeBg: 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+      labelEn: FINAL_ROLE_DEFINITIONS.super_admin.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.super_admin.nameBn,
+      icon: Crown
     },
     {
-      role: 'finance',
-      labelEn: 'Finance & Accounts',
-      labelBn: 'ফিন্যান্স ও অ্যাকাউন্টস',
-      emoji: '💰',
-      icon: Landmark,
-      accentColor: 'text-emerald-400',
-      badgeBg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+      role: 'managing_director',
+      labelEn: FINAL_ROLE_DEFINITIONS.managing_director.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.managing_director.nameBn,
+      icon: Briefcase
     },
     {
-      role: 'admin',
-      labelEn: 'District Admin',
-      labelBn: 'জেলা অ্যাডমিন',
-      emoji: '🛡️',
-      icon: Shield,
-      accentColor: 'text-indigo-400',
-      badgeBg: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30'
+      role: 'divisional_admin',
+      labelEn: FINAL_ROLE_DEFINITIONS.divisional_admin.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.divisional_admin.nameBn,
+      icon: ShieldCheck
     },
     {
-      role: 'hr',
-      labelEn: 'HR Officer',
-      labelBn: 'এইচআর অফিসার',
-      emoji: '🧑‍💼',
-      icon: UserCheck,
-      accentColor: 'text-cyan-400',
-      badgeBg: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30'
+      role: 'district_admin',
+      labelEn: FINAL_ROLE_DEFINITIONS.district_admin.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.district_admin.nameBn,
+      icon: Shield
     },
     {
-      role: 'operations_partner',
-      labelEn: 'Upazila Ops Officer',
-      labelBn: 'উপজেলা অপারেশনাল অফিসার',
-      emoji: '🤝',
-      icon: Handshake,
-      accentColor: 'text-orange-400',
-      badgeBg: 'bg-orange-500/20 text-orange-300 border-orange-500/30'
+      role: 'upazila_admin',
+      labelEn: FINAL_ROLE_DEFINITIONS.upazila_admin.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.upazila_admin.nameBn,
+      icon: Handshake
+    },
+    {
+      role: 'hr_officer',
+      labelEn: FINAL_ROLE_DEFINITIONS.hr_officer.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.hr_officer.nameBn,
+      icon: UserCheck
+    },
+    {
+      role: 'account_officer',
+      labelEn: FINAL_ROLE_DEFINITIONS.account_officer.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.account_officer.nameBn,
+      icon: Landmark
+    },
+    {
+      role: 'customer_care',
+      labelEn: FINAL_ROLE_DEFINITIONS.customer_care.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.customer_care.nameBn,
+      icon: Headphones
     },
     {
       role: 'delivery_rider',
-      labelEn: 'Delivery Man',
-      labelBn: 'ডেলিভারি ম্যান',
-      emoji: '🚚',
-      icon: Truck,
-      accentColor: 'text-emerald-400',
-      badgeBg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+      labelEn: FINAL_ROLE_DEFINITIONS.delivery_rider.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.delivery_rider.nameBn,
+      icon: Truck
     },
     {
-      role: 'network_member',
-      labelEn: 'Network Active Member',
-      labelBn: 'নেটওয়ার্ক অ্যাক্টিভ মেম্বার',
-      emoji: '🌐',
-      icon: Network,
-      accentColor: 'text-purple-400',
-      badgeBg: 'bg-purple-500/20 text-purple-300 border-purple-500/30'
+      role: 'seller',
+      labelEn: FINAL_ROLE_DEFINITIONS.seller.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.seller.nameBn,
+      icon: Store
     },
     {
-      role: 'dealer',
-      labelEn: 'Dealer & Outlet',
-      labelBn: 'ডিলার ও পয়েন্ট',
-      emoji: '🏪',
-      icon: Store,
-      accentColor: 'text-teal-400',
-      badgeBg: 'bg-teal-500/20 text-teal-300 border-teal-500/30'
+      role: 'networker',
+      labelEn: FINAL_ROLE_DEFINITIONS.networker.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.networker.nameBn,
+      icon: Network
     },
     {
       role: 'customer',
-      labelEn: 'Customer / Storefront',
-      labelBn: 'গ্রাহক ও অনলাইন শপ',
-      emoji: '👤',
-      icon: User,
-      accentColor: 'text-blue-400',
-      badgeBg: 'bg-blue-500/20 text-blue-300 border-blue-500/30'
+      labelEn: FINAL_ROLE_DEFINITIONS.customer.nameEn,
+      labelBn: FINAL_ROLE_DEFINITIONS.customer.nameBn,
+      icon: User
     }
   ];
 
@@ -195,71 +177,55 @@ export const SuperAdminRoleDropdown: React.FC<{ className?: string }> = ({ class
     }
   };
 
-  const roleAliasMap: Partial<Record<UserRole, UserRole>> = {
-    account_officer: 'finance',
-    finance_officer: 'finance',
-    district_admin: 'admin',
-    operations_officer: 'operations_partner',
-    rider: 'delivery_rider',
-    delivery_man: 'delivery_rider',
-    vendor_dealer_shop: 'dealer',
-    vendor: 'dealer',
-    customer_networker: currentUser?.isNetworkActive ? 'network_member' : 'customer'
-  };
-  const resolvedDropdownRole = roleAliasMap[activeRole] || activeRole;
-  const currentOption = roleOptions.find((opt) => opt.role === activeRole || opt.role === resolvedDropdownRole) || roleOptions[0];
+  const normalizedActiveRole = normalizeUserRole(activeRole);
+  const currentOption = roleOptions.find((opt) => opt.role === normalizedActiveRole) || roleOptions[0];
   const CurrentIcon = currentOption.icon;
 
   return (
     <div className={`relative inline-block text-left ${className}`} ref={dropdownRef}>
-      {/* Visual Placement Button: [ 👑 Super Admin ▼ ] */}
       <button
         id="super-admin-role-dropdown-btn"
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
         aria-haspopup="true"
         aria-expanded={isOpen}
-        className="group flex items-center gap-2 px-3 py-2 rounded-xl bg-white hover:bg-emerald-50 text-neutral-800 border border-[#A5D6A7] hover:border-[#198754] shadow-xs font-bold text-xs transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+        className="group flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-neutral-900 hover:bg-emerald-50 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-100 border border-[#A5D6A7] dark:border-neutral-700 hover:border-[#198754] shadow-xs font-bold text-xs transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500/30 whitespace-nowrap shrink-0"
       >
-        <span className="text-base leading-none select-none">{currentOption.emoji}</span>
-        <CurrentIcon className={`w-4 h-4 shrink-0 text-[#157347]`} />
-        <span className="font-extrabold tracking-tight text-neutral-900">
-          {currentOption.labelEn}
+        <CurrentIcon className="w-4 h-4 shrink-0 text-[#157347] dark:text-emerald-400" />
+        <span className="font-extrabold tracking-tight text-neutral-900 dark:text-white truncate max-w-[180px]">
+          {language === 'bn' ? currentOption.labelBn : currentOption.labelEn}
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-neutral-500 group-hover:text-neutral-900 transition-transform duration-200 ${
-            isOpen ? 'rotate-180 text-[#157347]' : ''
+          className={`w-3.5 h-3.5 text-neutral-500 group-hover:text-neutral-900 dark:group-hover:text-white transition-transform duration-200 shrink-0 ${
+            isOpen ? 'rotate-180 text-[#157347] dark:text-emerald-400' : ''
           }`}
         />
       </button>
 
-      {/* Role Dropdown Menu */}
       {isOpen && (
         <div
           id="super-admin-role-dropdown-menu"
-          className="absolute right-0 top-full mt-2 w-72 sm:w-80 bg-white border border-[#C8E6C9] rounded-2xl shadow-xl py-2 z-50 animate-in fade-in zoom-in-95 duration-100 divide-y divide-[#E8F5E9]"
+          className="absolute right-0 top-full mt-2 w-80 sm:w-88 bg-white dark:bg-neutral-900 border border-[#C8E6C9] dark:border-neutral-800 rounded-2xl shadow-xl py-2 z-50 animate-in fade-in zoom-in-95 duration-100 divide-y divide-[#E8F5E9] dark:divide-neutral-800"
         >
-          {/* Header */}
           <div className="px-3.5 py-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] uppercase font-black tracking-wider text-[#157347]">
-                Administrative Role Switcher
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold tracking-tight text-[#157347] dark:text-emerald-400">
+                {language === 'bn' ? 'ড্যাশবোর্ড রোল পরিবর্তন' : 'Dashboard View Switcher'}
               </span>
-              <span className="text-[10px] font-semibold text-neutral-500">
-                Super Admin Only
+              <span className="text-[10px] font-semibold text-neutral-500 dark:text-neutral-400">
+                {language === 'bn' ? 'সুপার এডমিন' : 'Super Admin Only'}
               </span>
             </div>
-            <p className="text-[11px] text-neutral-600 mt-0.5">
+            <p className="text-[11px] text-neutral-600 dark:text-neutral-400 mt-0.5">
               {language === 'bn'
-                ? 'টেস্টিং ও প্রশাসনের জন্য যেকোনো ড্যাশবোর্ডে প্রবেশ করুন'
-                : 'Switch dashboard view for admin/testing purposes'}
+                ? 'অনুমোদিত ১২টি রোলের যেকোনো ড্যাশবোর্ড ভিউ নির্বাচন করুন'
+                : 'Switch dashboard view across the 12 approved roles'}
             </p>
           </div>
 
-          {/* List of 7 options */}
-          <div className="py-1 max-h-80 overflow-y-auto">
+          <div className="py-1 max-h-96 overflow-y-auto">
             {roleOptions.map((opt) => {
-              const isSelected = activeRole === opt.role;
+              const isSelected = normalizedActiveRole === opt.role;
               const OptIcon = opt.icon;
 
               return (
@@ -270,31 +236,26 @@ export const SuperAdminRoleDropdown: React.FC<{ className?: string }> = ({ class
                   onClick={() => handleSelectRole(opt.role)}
                   className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-[#E8F5E9] text-[#157347] border-l-4 border-[#198754]'
-                      : 'hover:bg-[#F4FBF5] text-neutral-700'
+                      ? 'bg-[#E8F5E9] dark:bg-emerald-950/50 text-[#157347] dark:text-emerald-300'
+                      : 'hover:bg-[#F4FBF5] dark:hover:bg-neutral-800/70 text-neutral-700 dark:text-neutral-300'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-lg leading-none shrink-0 select-none">
-                      {opt.emoji}
-                    </span>
-                    <div className="w-7 h-7 rounded-lg bg-[#F4FBF5] flex items-center justify-center shrink-0 border border-[#C8E6C9]">
-                      <OptIcon className="w-3.5 h-3.5 text-[#157347]" />
+                    <div className="w-7 h-7 rounded-lg bg-[#F4FBF5] dark:bg-neutral-800 flex items-center justify-center shrink-0 border border-[#C8E6C9] dark:border-neutral-700">
+                      <OptIcon className="w-3.5 h-3.5 text-[#157347] dark:text-emerald-400" />
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-bold truncate text-neutral-900">
-                          {opt.labelEn}
-                        </span>
-                        <span className="text-[10px] text-neutral-500 font-medium">
-                          ({opt.labelBn})
-                        </span>
+                      <div className="text-xs font-bold truncate text-neutral-900 dark:text-white">
+                        {opt.labelEn}
+                      </div>
+                      <div className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium truncate">
+                        {opt.labelBn}
                       </div>
                     </div>
                   </div>
 
                   {isSelected && (
-                    <div className="w-5 h-5 rounded-full bg-[#198754] text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <div className="w-5 h-5 rounded-md bg-[#198754] text-white flex items-center justify-center shrink-0 shadow-xs">
                       <Check className="w-3 h-3 stroke-[3]" />
                     </div>
                   )}

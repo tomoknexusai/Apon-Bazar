@@ -65,7 +65,7 @@ export const ProductMasterDatabaseProvider: React.FC<{ children: React.ReactNode
         subCategory: 'রান্নার তেল (Cooking Oil)',
         requestedByUserId: 'usr-dealer-001',
         requestedByUserName: 'মেসার্স ভাই ভাই এন্টারপ্রাইজ',
-        requestedByUserRole: 'dealer',
+        requestedByUserRole: 'seller',
         status: 'pending',
         createdAt: new Date().toISOString()
       }

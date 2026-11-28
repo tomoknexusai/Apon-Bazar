@@ -16,6 +16,7 @@ import {
   Sparkles,
   FileText
 } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 
 interface InvoiceViewerModalProps {
   order: Order;
@@ -116,14 +117,17 @@ export const InvoiceViewerModal: React.FC<InvoiceViewerModalProps> = ({ order, i
           {/* Invoice Header Brand Banner */}
           <div className="p-5 bg-gradient-to-r from-emerald-600 via-emerald-700 to-teal-800 rounded-2xl text-white space-y-3 shadow-sm">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-emerald-300" />
-                  <h1 className="text-xl font-black tracking-wide">Apon Bazar</h1>
+              <div className="flex items-center gap-3">
+                <BrandLogo size="md" iconOnly={true} className="shrink-0" />
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-300" />
+                    <h1 className="text-xl font-black tracking-wide">Apon Bazar</h1>
+                  </div>
+                  <p className="text-xs text-emerald-100 font-medium">
+                    Apon Bazar — জাতীয় ই-কমার্স ও অটোমেটেড লোকাল রাউটিং ইনভয়েস
+                  </p>
                 </div>
-                <p className="text-xs text-emerald-100 font-medium">
-                  Apon Bazar — জাতীয় ই-কমার্স ও অটোমেটেড লোকাল রাউটিং ইনভয়েস
-                </p>
               </div>
 
               <div className="sm:text-right font-mono bg-white/10 backdrop-blur-xs p-3 rounded-xl border border-white/20">

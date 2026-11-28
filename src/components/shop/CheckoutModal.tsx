@@ -13,6 +13,7 @@ import { formatPV, formatTP } from '../../lib/ecommerce-data';
 import {
   calculateProductPricing,
   calculatePaymentCharge,
+  calculateCheckoutOrderTotals,
   formatPrice,
   getOrderAvailablePaymentMethods,
   getStoredPaymentCharges
@@ -26,9 +27,14 @@ import {
   getZoneForDealer,
   getZoneById,
   determineZoneDeliveryType,
-  getStoredZoneRateConfig,
-  calculateZoneDeliveryCost
+  isSameZone,
+  resolveValidatedCoordinatesForZone
 } from '../../services/DeliveryZoneService';
+import {
+  getProductZoneDealer,
+  resolveProductPrimaryZoneId
+} from '../../services/DealerInventoryService';
+import { resolveZoneOrderRouting } from '../../services/RiderAssignmentService';
 import {
   X,
   CreditCard,
@@ -66,30 +72,41 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   directProductOrder
 }) => {
   const { t } = useLanguage();
-  const { currentUser, isLoggedIn, updateMandatoryAddress } = useAuth();
+  const { currentUser, isLoggedIn, updateMandatoryAddress, users } = useAuth();
   const isCustomerAuthenticated = Boolean(isLoggedIn && currentUser && currentUser.id !== 'guest');
   const {
     cart,
     products,
+    warehouses,
+    orders,
     couponDiscountAmount,
     placeOrder,
     calculateNearestLogistics,
     deliveryConfig
   } = useECommerce();
 
-  // Address Form State via BDAddressFields
+  // Address Form State via BDAddressFields (with zone-validated initial coordinates)
+  const initialDiv = currentUser?.mandatoryAddress?.division || 'ঢাকা';
+  const initialDist = currentUser?.mandatoryAddress?.district || 'ঢাকা';
+  const initialUpz = currentUser?.mandatoryAddress?.upazila || 'ধানমন্ডি';
+  const initialValidatedCoords = resolveValidatedCoordinatesForZone(
+    currentUser?.mandatoryAddress?.latitude,
+    currentUser?.mandatoryAddress?.longitude,
+    { division: initialDiv, district: initialDist, upazila: initialUpz }
+  );
+
   const [addressData, setAddressData] = useState<BDAddressFields>({
-    division: currentUser?.mandatoryAddress?.division || 'ঢাকা',
-    district: currentUser?.mandatoryAddress?.district || 'ঢাকা',
-    upazila: currentUser?.mandatoryAddress?.upazila || 'ধানমন্ডি',
+    division: initialDiv,
+    district: initialDist,
+    upazila: initialUpz,
     unionName: currentUser?.mandatoryAddress?.unionName || 'ধানমন্ডি আ/এ',
     ward: currentUser?.mandatoryAddress?.ward || 'ওয়ার্ড ০১',
     area: currentUser?.mandatoryAddress?.area || 'সোবহানবাগ রোড, বাড়ি ২৭',
     marketBazar: currentUser?.mandatoryAddress?.marketBazar || 'রাপা প্লাজা',
     postalCode: currentUser?.mandatoryAddress?.postalCode || '১২০৯',
     fullServiceAddress: currentUser?.mandatoryAddress?.fullServiceAddress || 'সোবহানবাগ রোড, বাড়ি ২৭, ওয়ার্ড ০১, ধানমন্ডি আ/এ, ধানমন্ডি, ঢাকা, ঢাকা বিভাগ (১২০৯)',
-    latitude: currentUser?.mandatoryAddress?.latitude || 23.7461,
-    longitude: currentUser?.mandatoryAddress?.longitude || 90.3742
+    latitude: initialValidatedCoords.lat,
+    longitude: initialValidatedCoords.lng
   });
   const [isPaurashava, setIsPaurashava] = useState<boolean>(currentUser?.mandatoryAddress?.isPaurashava !== undefined ? currentUser.mandatoryAddress.isPaurashava : true);
   const [distanceKm, setDistanceKm] = useState<number>(currentUser?.mandatoryAddress?.distanceKm !== undefined ? currentUser.mandatoryAddress.distanceKm : 1);
@@ -222,9 +239,37 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   }, [availablePaymentOptions, paymentMethod]);
 
-  // Delivery Cost: computed dynamically from product and variant weights (Formula: Variant Weight × Quantity)
-  const deliveryCalcResult = useMemo(() => {
-    const itemsList = directProductOrder
+  // Delivery Zone Foundation (1 Upazila/Thana = 1 Delivery Zone)
+  const customerZone = useMemo(() => {
+    return getZoneByUpazila(addressData.upazila, addressData.district, addressData.division);
+  }, [addressData.upazila, addressData.district, addressData.division]);
+
+  const dealerZone = useMemo(() => {
+    const firstProd = orderProducts[0];
+    if (!firstProd) return customerZone;
+    const sameZoneStock = getProductZoneDealer(firstProd, customerZone.zone_id);
+    if (sameZoneStock?.zoneId) {
+      return getZoneById(sameZoneStock.zoneId) || customerZone;
+    }
+    const primaryZoneId = resolveProductPrimaryZoneId(firstProd);
+    if (primaryZoneId) {
+      return (
+        getZoneById(primaryZoneId) ||
+        getZoneForDealer({ upazila: firstProd.upazila, district: firstProd.district })
+      );
+    }
+    if (firstProd.upazila || firstProd.district) {
+      return getZoneForDealer({ upazila: firstProd.upazila, district: firstProd.district });
+    }
+    return customerZone;
+  }, [orderProducts, customerZone]);
+
+  const zoneDecision = useMemo(() => {
+    return determineZoneDeliveryType(dealerZone, customerZone);
+  }, [dealerZone, customerZone]);
+
+  const checkoutCartItemsInput = useMemo(() => {
+    return directProductOrder
       ? [
           {
             product: directProductOrder.product,
@@ -239,77 +284,87 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             quantity: i.quantity
           }))
           .filter((i) => Boolean(i.product));
+  }, [directProductOrder, cart, products]);
 
+  // Unified Delivery Cost Calculation (1:1 parity with ECommerceContext.placeOrder)
+  const isSameCustomerDealerZone = isSameZone(dealerZone.zone_id, customerZone.zone_id);
+
+  const deliveryCalcResult = useMemo(() => {
     return calculateCartDelivery(
-      itemsList,
+      checkoutCartItemsInput,
       currentAddress,
       products,
       products,
       distanceKm,
-      deliveryConfig
+      deliveryConfig,
+      undefined,
+      { pricingCategoryOverride: isSameCustomerDealerZone ? 'WITHIN_ZONE' : 'OUT_OF_ZONE' }
     );
-  }, [directProductOrder, cart, products, currentAddress, distanceKm, deliveryConfig]);
+  }, [checkoutCartItemsInput, currentAddress, products, distanceKm, deliveryConfig, isSameCustomerDealerZone]);
 
-  // Delivery Zone Foundation (1 Upazila/Thana = 1 Delivery Zone)
-  // Step 1: Customer selects Division -> District -> Upazila/Thana => System automatically identifies Customer Zone
-  const customerZone = useMemo(() => {
-    return getZoneByUpazila(addressData.upazila, addressData.district, addressData.division);
-  }, [addressData.upazila, addressData.district, addressData.division]);
-
-  // Dealer Zone is determined from the order's product seller or registered dealer address
-  const dealerZone = useMemo(() => {
-    const firstProd = orderProducts[0];
-    if (firstProd?.zone_id) {
-      return getZoneById(firstProd.zone_id) || getZoneForDealer({ upazila: firstProd.upazila, district: firstProd.district });
-    }
-    return getZoneForDealer({ upazila: firstProd?.upazila, district: firstProd?.district });
-  }, [orderProducts]);
-
-  // First Delivery Cost Decision: Dealer Zone ID === Customer Zone ID ? WITHIN_ZONE : ZONE_TO_ZONE
-  const zoneDecision = useMemo(() => {
-    return determineZoneDeliveryType(dealerZone, customerZone);
-  }, [dealerZone, customerZone]);
-
-  const zoneRateConfig = useMemo(() => {
-    return getStoredZoneRateConfig();
-  }, []);
-
-  const zoneDeliveryCalc = useMemo(() => {
-    return calculateZoneDeliveryCost({
-      dealerZone,
-      customerZone,
-      totalWeightKg: deliveryCalcResult.totalWeightKg || 1,
-      distanceKm,
-      rateConfig: zoneRateConfig,
-      orderSubtotal: totalSellingPrice
+  // Live Zone-Based Dealer & Rider Routing Preview
+  const routingPreview = useMemo(() => {
+    return resolveZoneOrderRouting({
+      customerAddress: currentAddress,
+      cartItems: checkoutCartItemsInput.map((ci, idx) => ({
+        id: `preview-${idx}`,
+        productId: ci.product.id,
+        product: ci.product,
+        selectedVariant: ci.selectedVariant,
+        quantity: ci.quantity,
+        unitPrice: ci.product.sellingPrice || ci.product.mrp || 0
+      })),
+      products,
+      allUsers: users || [],
+      warehouses: warehouses || [],
+      dealerPoints: deliveryConfig?.dealerPoints || [],
+      activeOrders: orders || [],
+      deliveryConfig,
+      totalWeightKg: deliveryCalcResult.totalWeightKg,
+      deliveryMode: deliveryCalcResult.deliverySnapshot?.deliveryMode
     });
-  }, [dealerZone, customerZone, deliveryCalcResult.totalWeightKg, distanceKm, zoneRateConfig, totalSellingPrice]);
+  }, [currentAddress, checkoutCartItemsInput, products, users, warehouses, deliveryConfig, orders, deliveryCalcResult]);
 
-  // Configurable Delivery Charge (Super Admin configured Within Zone vs Zone-to-Zone rates)
-  const shippingCharge = zoneDeliveryCalc.totalCost !== undefined
-    ? zoneDeliveryCalc.totalCost
-    : (deliveryCalcResult.totalDeliveryCost !== undefined ? deliveryCalcResult.totalDeliveryCost : 60);
+  const outOfZonePreviewCalc = useMemo(() => {
+    if (routingPreview.routingOutcome !== 'OUT_OF_ZONE_APPROVAL_REQUIRED') return null;
+    return calculateCartDelivery(
+      checkoutCartItemsInput,
+      currentAddress,
+      products,
+      products,
+      distanceKm,
+      deliveryConfig,
+      undefined,
+      { pricingCategoryOverride: 'OUT_OF_ZONE' }
+    );
+  }, [routingPreview.routingOutcome, checkoutCartItemsInput, currentAddress, products, distanceKm, deliveryConfig]);
 
-  // VAT/Tax: computed from product's configured VAT % on MRP
-  const taxAmount = useMemo(() => {
-    if (directProductOrder) {
-      const vatRate = directProductOrder.product.vatTax !== undefined ? Number(directProductOrder.product.vatTax) : 5;
-      return Math.round((directProductOrder.product.mrp || 0) * (vatRate / 100) * directProductOrder.quantity);
-    }
-    return checkoutItems.reduce((acc, item, idx) => {
-      const prod = cart[idx]?.product || products.find((p) => p.id === cart[idx]?.productId);
-      const vatRate = prod?.vatTax !== undefined ? Number(prod.vatTax) : 5;
-      return acc + Math.round(item.itemMrpTotal * (vatRate / 100));
-    }, 0);
-  }, [directProductOrder, cart, products, checkoutItems]);
+  // Initial customer charge uses standard Within-Zone (or cross-zone rate if dealer is cross-zone);
+  // Out-of-Zone rider extra charge is ONLY added after Officer Approval + Customer Consent.
+  const shippingCharge =
+    deliveryCalcResult.totalDeliveryCost !== undefined ? deliveryCalcResult.totalDeliveryCost : 50;
 
-  // Subtotal = Selling Price + Delivery Cost + VAT/Tax
-  const checkoutSubtotal = totalSellingPrice + shippingCharge + taxAmount;
-  const paymentChargeResult = calculatePaymentCharge(checkoutSubtotal, paymentMethod, paymentChargesConfig);
-  const paymentCharge = paymentChargeResult.charge;
+  // Unified Order Totals Calculation (1:1 parity with ECommerceContext.placeOrder, Invoice & all 6 payment methods)
+  const checkoutTotals = useMemo(() => {
+    return calculateCheckoutOrderTotals({
+      items: checkoutCartItemsInput,
+      shippingCharge,
+      paymentMethod,
+      couponDiscount,
+      customPaymentCharges: paymentChargesConfig
+    });
+  }, [checkoutCartItemsInput, shippingCharge, paymentMethod, couponDiscount, paymentChargesConfig]);
 
-  // Total Amount = Subtotal + Payment Charge (- couponDiscount if any)
-  const totalPayable = Number((checkoutSubtotal + paymentCharge - couponDiscount).toFixed(2));
+  const taxAmount = checkoutTotals.totalVatTax;
+  const hasExcludedVat = checkoutTotals.hasExcludedVat;
+  const checkoutSubtotal = checkoutTotals.checkoutSubtotal;
+  const paymentChargeResult = {
+    rate: checkoutTotals.paymentChargeRate,
+    percentText: checkoutTotals.paymentChargePercentText,
+    charge: checkoutTotals.paymentCharge
+  };
+  const paymentCharge = checkoutTotals.paymentCharge;
+  const totalPayable = checkoutTotals.grandTotal;
 
   const handleConfirmOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -480,19 +535,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
               {/* Delivery Zone Foundation Snapshot on Invoice */}
               {confirmedOrder.zoneSnapshot && (
-                <div className="p-3 bg-emerald-50/80 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800 text-xs space-y-1">
-                  <div className="flex items-center justify-between">
+                <div className="p-3 bg-emerald-50/80 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-extrabold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
                       <Compass className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>ডেলিভারি জোন স্ন্যাপশট (Delivery Zone Snapshot)</span>
+                      <span>ডেলিভারি জোন স্ন্যাপশট</span>
                     </span>
-                    <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
-                      confirmedOrder.zoneSnapshot.deliveryType === 'WITHIN_ZONE'
-                        ? 'bg-emerald-200 text-emerald-900 dark:bg-emerald-900 dark:text-emerald-200'
-                        : 'bg-indigo-200 text-indigo-900 dark:bg-indigo-900 dark:text-indigo-200'
-                    }`}>
-                      {confirmedOrder.zoneSnapshot.deliveryTypeBn}
-                    </span>
+                    <div className="flex items-center gap-2 text-[11px] font-bold text-neutral-700 dark:text-neutral-200">
+                      <span>
+                        {confirmedOrder.deliveryCategory === 'OUT_OF_ZONE'
+                          ? 'OUT OF ZONE (আন্তঃজোন)'
+                          : 'WITHIN ZONE (একই জোন)'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{confirmedOrder.zoneSnapshot.deliveryTypeBn}</span>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px] text-neutral-600 dark:text-neutral-300">
                     <div>
@@ -504,6 +561,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       <strong>{confirmedOrder.zoneSnapshot.dealerZone.zone_name_bn}</strong> ({confirmedOrder.zoneSnapshot.dealerZone.division} → {confirmedOrder.zoneSnapshot.dealerZone.district} → {confirmedOrder.zoneSnapshot.dealerZone.upazila})
                     </div>
                   </div>
+                  {confirmedOrder.outOfZoneDeliveryRequest && (
+                    <div className="pt-2 mt-1 border-t border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 font-semibold">
+                      {confirmedOrder.outOfZoneDeliveryRequest.status === 'pending_officer_approval'
+                        ? 'আউট-অব-জোন রাইডার অনুরোধ তৈরি হয়েছে — অপারেশন অফিসারের অনুমোদন ও আপনার সম্মতি ব্যতীত অতিরিক্ত চার্জ যোগ হবে না।'
+                        : confirmedOrder.outOfZoneDeliveryRequest.status === 'pending_no_rider'
+                        ? 'বর্তমানে কোনো রাইডার ফ্রি না থাকায় অ্যাসাইনমেন্ট পেন্ডিং রয়েছে; অপারেশন অফিসার ও জোন এডমিনকে জানানো হয়েছে।'
+                        : `আউট-অব-জোন স্ট্যাটাস: ${confirmedOrder.outOfZoneDeliveryRequest.status}`}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -552,33 +618,45 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 {(() => {
                   const confItems = confirmedOrder.items || [];
                   const mrpTot = confirmedOrder.mrpTotal || confItems.reduce((sum, ci) => sum + ((ci.product?.mrp || ci.mrp || ci.unitPrice || 0) * (ci.quantity || 1)), 0);
-                  const sellingTot = confirmedOrder.subtotal || confItems.reduce((sum, ci) => sum + ((ci.unitPrice || 0) * (ci.quantity || 1)), 0);
-                  const disc = Math.max(0, mrpTot - sellingTot);
+                  const sellingTot = confirmedOrder.subtotal ?? confItems.reduce((sum, ci) => sum + ((ci.unitPrice || 0) * (ci.quantity || 1)), 0);
                   const cpnDisc = confirmedOrder.couponDiscount || 0;
-                  const del = confirmedOrder.shippingCharge ?? 60;
-                  const vat = confirmedOrder.tax ?? Math.round(mrpTot * 0.05);
+                  const del = confirmedOrder.shippingCharge ?? 50;
+                  const vat = confirmedOrder.tax ?? confirmedOrder.totalVatTax ?? 0;
+                  const isExcludedVat = confirmedOrder.taxMode === 'excluded';
                   const payCharge = confirmedOrder.paymentCharge || 0;
                   const totPv = confirmedOrder.pvEarned ?? confItems.reduce((sum, ci) => sum + (ci.pvPoint || ((ci.product?.pvValue || 0) * (ci.quantity || 1))), 0);
-                  const totPay = confirmedOrder.grandTotal || Number((sellingTot + del + vat + payCharge - cpnDisc).toFixed(2));
-                  const payResult = calculatePaymentCharge(sellingTot + del + vat, confirmedOrder.paymentMethod);
+                  const baseSub = sellingTot + del + (isExcludedVat ? vat : 0);
+                  const totPay = confirmedOrder.grandTotal ?? Number((baseSub + payCharge - cpnDisc).toFixed(2));
+                  const payResult = calculatePaymentCharge(baseSub, confirmedOrder.paymentMethod);
 
                   return (
-                    <div className="space-y-2 text-xs font-semibold">
+                    <div className="space-y-2 text-xs font-semibold tabular-nums">
                       {/* 1. Selling Price */}
                       <div className="flex justify-between items-center text-neutral-800 dark:text-neutral-200">
                         <span>Selling Price</span>
                         <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">{formatPrice(sellingTot)}</span>
                       </div>
 
-                      {/* 2. Delivery Cost */}
-                      <div className="flex justify-between items-center text-neutral-700 dark:text-neutral-300">
-                        <span>Delivery Cost</span>
-                        <span className="font-mono font-bold text-neutral-900 dark:text-white text-sm">{formatPrice(del)}</span>
+                      {/* 2. Delivery Cost & Zone Breakdown */}
+                      <div className="space-y-1">
+                        <div className="flex justify-between items-center text-neutral-700 dark:text-neutral-300">
+                          <span>
+                            Delivery Charge (
+                            {confirmedOrder.deliveryCategory === 'OUT_OF_ZONE' ? 'Out of Zone' : 'Within Zone'}
+                            {confirmedOrder.deliverySnapshot?.zoneNameBn ? ` · ${confirmedOrder.deliverySnapshot.zoneNameBn}` : ''})
+                          </span>
+                          <span className="font-mono font-bold text-neutral-900 dark:text-white text-sm">{formatPrice(del)}</span>
+                        </div>
+                        {confirmedOrder.deliverySnapshot?.rateBreakdown && (
+                          <p className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400">
+                            {confirmedOrder.deliverySnapshot.deliveryModeLabel} · {confirmedOrder.deliverySnapshot.totalWeightDisplay} · {confirmedOrder.deliverySnapshot.rateBreakdown}
+                          </p>
+                        )}
                       </div>
 
                       {/* 3. VAT/Tax */}
                       <div className="flex justify-between items-center text-neutral-700 dark:text-neutral-300">
-                        <span>VAT/Tax</span>
+                        <span>VAT/Tax {isExcludedVat ? '(Excluded)' : '(Included)'}</span>
                         <span className="font-mono font-bold text-neutral-900 dark:text-white text-sm">{formatPrice(vat)}</span>
                       </div>
 
@@ -669,95 +747,107 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               />
 
               {/* Delivery Zone Decision & Location Foundation */}
-              <div className="p-4 bg-gradient-to-r from-emerald-50/90 via-teal-50/70 to-indigo-50/80 dark:from-emerald-950/40 dark:via-neutral-900/80 dark:to-indigo-950/30 rounded-2xl border border-emerald-200 dark:border-emerald-800 space-y-3.5 text-xs">
+              <div className="p-4 bg-neutral-50 dark:bg-neutral-800/50 rounded-2xl border border-neutral-200 dark:border-neutral-700 space-y-3.5 text-xs">
                 
                 {/* Header: Zone Architecture Notice */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/60 dark:border-neutral-700/60 pb-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2.5">
                   <div className="flex items-center gap-2 font-black text-neutral-900 dark:text-white">
                     <Compass className="w-4 h-4 text-emerald-600" />
-                    <span>১ উপজেলা = ১ ডেলিভারি জোন (Foundation Delivery Zone System)</span>
+                    <span>১ উপজেলা = ১ ডেলিভারি জোন</span>
                   </div>
-                  <span className={`px-3 py-1 rounded-full font-black text-xs shadow-xs flex items-center gap-1.5 ${
-                    zoneDecision.isSameZone
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-indigo-600 text-white'
-                  }`}>
-                    {zoneDecision.isSameZone ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>WITHIN ZONE (একই জোন)</span>
-                      </>
-                    ) : (
-                      <>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                        <span>ZONE TO ZONE (জোন টু জোন)</span>
-                      </>
-                    )}
-                  </span>
+                  <div className="flex items-center gap-2 text-xs font-bold tabular-nums">
+                    <span className={zoneDecision.isSameZone ? 'text-emerald-700 dark:text-emerald-400' : 'text-indigo-700 dark:text-indigo-400'}>
+                      {zoneDecision.isSameZone ? 'WITHIN ZONE (একই জোন)' : 'OUT OF ZONE (আন্তঃজোন)'}
+                    </span>
+                    <span aria-hidden="true" className="text-neutral-400">·</span>
+                    <span className="font-mono text-neutral-600 dark:text-neutral-300">
+                      {deliveryCalcResult.deliverySnapshot?.distanceKm ?? distanceKm} km
+                    </span>
+                  </div>
                 </div>
 
                 {/* 2 Zones Comparison Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {/* Customer Zone */}
-                  <div className="p-3 bg-white dark:bg-neutral-900 rounded-xl border border-emerald-300 dark:border-emerald-800/80 space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
-                        <MapPin className="w-3 h-3" /> গ্রাহক ডেলিভারি জোন (Customer Zone)
+                  <div className="p-3 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400">
+                      <span className="font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                        <MapPin className="w-3 h-3" /> গ্রাহক ডেলিভারি জোন
                       </span>
-                      <span className="font-mono text-[10px] bg-emerald-100 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-200 px-1.5 py-0.5 rounded font-bold">
-                        ID: {customerZone.zone_id}
-                      </span>
+                      <span className="font-mono font-bold tabular-nums">ID: {customerZone.zone_id}</span>
                     </div>
                     <h4 className="font-extrabold text-sm text-neutral-900 dark:text-white">
                       {customerZone.zone_name_bn}
                     </h4>
                     <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                      {customerZone.division_name} বিভাগ → {customerZone.district_name} জেলা → {customerZone.upazila_name} উপজেলা
+                      {customerZone.division_name} বিভাগ · {customerZone.district_name} জেলা · {customerZone.upazila_name}
                     </p>
                   </div>
 
                   {/* Dealer Zone */}
-                  <div className="p-3 bg-white dark:bg-neutral-900 rounded-xl border border-indigo-200 dark:border-indigo-800/80 space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400 flex items-center gap-1">
-                        <Building2 className="w-3 h-3" /> ডিলার পিকআপ জোন (Dealer Zone)
+                  <div className="p-3 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400">
+                      <span className="font-bold text-indigo-700 dark:text-indigo-400 flex items-center gap-1">
+                        <Building2 className="w-3 h-3" /> ডিলার পিকআপ জোন
                       </span>
-                      <span className="font-mono text-[10px] bg-indigo-100 dark:bg-indigo-900 text-indigo-900 dark:text-indigo-200 px-1.5 py-0.5 rounded font-bold">
-                        ID: {dealerZone.zone_id}
-                      </span>
+                      <span className="font-mono font-bold tabular-nums">ID: {dealerZone.zone_id}</span>
                     </div>
                     <h4 className="font-extrabold text-sm text-neutral-900 dark:text-white">
                       {dealerZone.zone_name_bn}
                     </h4>
                     <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                      {dealerZone.division_name} বিভাগ → {dealerZone.district_name} জেলা → {dealerZone.upazila_name} উপজেলা
+                      {dealerZone.division_name} বিভাগ · {dealerZone.district_name} জেলা · {dealerZone.upazila_name}
                     </p>
                   </div>
                 </div>
 
                 {/* Delivery Decision & Cost Explanation */}
-                <div className="p-3 bg-white/90 dark:bg-neutral-900/90 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="p-3 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="space-y-0.5">
                     <div className="font-bold text-neutral-900 dark:text-white flex items-center gap-2">
                       <span>ডেলিভারি ধরন:</span>
                       <strong className={zoneDecision.isSameZone ? 'text-emerald-600' : 'text-indigo-600'}>
-                        {zoneDecision.deliveryTypeBn}
+                        {deliveryCalcResult.deliveryCategory === 'WITHIN_ZONE' ? 'Within-Zone Delivery' : 'Out-of-Zone Delivery'}
                       </strong>
                     </div>
                     <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                      {zoneDecision.appliedReason}
+                      {deliveryCalcResult.deliverySnapshot?.rateBreakdown || zoneDecision.appliedReason}
                     </p>
                   </div>
                   <div className="sm:text-right shrink-0">
                     <span className="text-[10px] text-neutral-400 block font-sans">নির্ধারিত ডেলিভারি চার্জ:</span>
-                    <span className="font-mono font-black text-sm text-emerald-600 dark:text-emerald-400">
+                    <span className="font-mono font-black text-sm text-emerald-600 dark:text-emerald-400 tabular-nums">
                       ৳ {shippingCharge}
                     </span>
-                    <span className="text-[10px] text-neutral-400 block font-mono">
-                      (বেস রেট: ৳{zoneDeliveryCalc.baseRate})
+                    <span className="text-[10px] text-neutral-500 block font-mono tabular-nums">
+                      সড়ক দূরত্ব: {deliveryCalcResult.deliverySnapshot?.effectiveDistanceKm ?? distanceKm} km
                     </span>
                   </div>
                 </div>
+
+                {/* Out-of-Zone Rider Fallback Warning (No Silent Extra Fee) */}
+                {routingPreview.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' && (
+                  <div className="p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-xl text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>আপনার জোনে বর্তমানে ফ্রি রাইডার নেই — আউট-অব-জোন ব্যাকআপ প্রযোজ্য হতে পারে</span>
+                    </div>
+                    <p>
+                      যদি নিজ জোনে ফ্রি রাইডার না থাকে তবে অপারেশন অফিসারের অনুমোদন ও আপনার সম্মতি ছাড়া কোনো অতিরিক্ত চার্জ যোগ হবে না।
+                      {outOfZonePreviewCalc && outOfZonePreviewCalc.totalDeliveryCost > shippingCharge && (
+                        <span className="font-mono font-bold tabular-nums ml-1">
+                          (সম্ভাব্য আউট-অব-জোন রেট: ৳{outOfZonePreviewCalc.totalDeliveryCost})
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                )}
+
+                {routingPreview.routingOutcome === 'PENDING_NO_RIDER' && (
+                  <div className="p-3 bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl text-[11px] text-neutral-700 dark:text-neutral-300">
+                    বর্তমানে নিকটস্থ রাইডার ব্যস্ত রয়েছেন; অর্ডার প্লেস করলে অপারেশন অফিস দ্রুত রাইডার অ্যাসাইন করে দেবে।
+                  </div>
+                )}
 
                 {/* Refinements: Paurashava & Distance */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-neutral-200/60 dark:border-neutral-700/60">
@@ -770,24 +860,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setIsPaurashava(true)}
-                        className={`py-1.5 px-3 rounded-xl font-bold text-xs border text-center transition-all ${
+                        className={`py-1.5 px-3 rounded-xl font-bold text-xs border text-center transition-all whitespace-nowrap shrink-0 ${
                           isPaurashava
                             ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                             : 'bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 hover:bg-neutral-50'
                         }`}
                       >
-                        পৌরসভা / সিটি কর্পোরেশন
+                        পৌরসভা / সিটি
                       </button>
                       <button
                         type="button"
                         onClick={() => setIsPaurashava(false)}
-                        className={`py-1.5 px-3 rounded-xl font-bold text-xs border text-center transition-all ${
+                        className={`py-1.5 px-3 rounded-xl font-bold text-xs border text-center transition-all whitespace-nowrap shrink-0 ${
                           !isPaurashava
                             ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
                             : 'bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 hover:bg-neutral-50'
                         }`}
                       >
-                        ইউনিয়ন / গ্রামীণ এলাকা
+                        ইউনিয়ন / গ্রামীণ
                       </button>
                     </div>
                   </div>
@@ -798,7 +888,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       <label className="font-semibold text-neutral-600 dark:text-neutral-300">
                         নিকটস্থ ডিলার হাব হতে দূরত্ব:
                       </label>
-                      <span className="font-mono font-bold text-neutral-900 dark:text-white">
+                      <span className="font-mono font-bold text-neutral-900 dark:text-white tabular-nums">
                         {distanceKm} কিমি
                       </span>
                     </div>
@@ -819,16 +909,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         step="0.5"
                         value={distanceKm}
                         onChange={(e) => setDistanceKm(Math.max(0.5, Number(e.target.value) || 0.5))}
-                        className="w-16 p-1.5 text-center font-mono font-bold border border-neutral-300 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-900 text-xs text-neutral-900 dark:text-white"
+                        className="w-16 p-1.5 text-center font-mono font-bold border border-neutral-300 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-900 text-xs text-neutral-900 dark:text-white tabular-nums"
                       />
                     </div>
                   </div>
                 </div>
 
                 {deliveryCalcResult.deliverySnapshot?.deliveryModeLabel && (
-                  <div className="flex items-center justify-between text-xs text-emerald-800 dark:text-emerald-300 bg-white/70 dark:bg-neutral-900/60 p-2 rounded-xl border border-emerald-200 dark:border-emerald-800">
+                  <div className="flex items-center justify-between text-xs text-emerald-800 dark:text-emerald-300 bg-white dark:bg-neutral-900 p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700">
                     <span className="font-semibold">ডেলিভারি মোড: {deliveryCalcResult.deliverySnapshot.deliveryModeLabel}</span>
-                    <span className="font-mono font-bold">মোট ওজন: {deliveryCalcResult.deliverySnapshot.totalWeightDisplay || `${deliveryCalcResult.deliverySnapshot.totalWeightKg} kg`}</span>
+                    <span className="font-mono font-bold tabular-nums">মোট ওজন: {deliveryCalcResult.deliverySnapshot.totalWeightDisplay || `${deliveryCalcResult.deliverySnapshot.totalWeightKg} kg`}</span>
                   </div>
                 )}
               </div>
@@ -838,37 +928,48 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <div className="p-4 bg-neutral-50 dark:bg-neutral-800/60 rounded-2xl border border-neutral-200 dark:border-neutral-700 space-y-2 text-xs">
               <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 font-bold">
                 <Building2 className="w-4 h-4" />
-                <span>২. অটো-অ্যাসাইন লজিস্টিকস ও নিকটস্থ রাইডার নির্বাচন</span>
+                <span>২. জোন-ভিত্তিক ডিলার ও রাইডার রাউটিং স্ট্যাটাস</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-                <div className="p-2 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800">
-                  <span className="text-neutral-400 block text-[10px]">নিকটস্থ ভেন্ডর শপ:</span>
-                  <span className="font-bold text-neutral-900 dark:text-white block truncate">{logistics.vendorShopName}</span>
-                  <span className="text-emerald-600 font-mono">দূরত্ব: {logistics.vendorDistanceKm} km</span>
+                <div className="p-2.5 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800">
+                  <span className="text-neutral-400 block text-[10px]">জোন ডিলার শপ:</span>
+                  <span className="font-bold text-neutral-900 dark:text-white block truncate">{routingPreview.logistics.vendorShopName || logistics.vendorShopName}</span>
+                  <span className="text-emerald-600 font-mono tabular-nums">দূরত্ব: {routingPreview.logistics.vendorDistanceKm ?? logistics.vendorDistanceKm} km</span>
                 </div>
 
-                <div className="p-2 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800">
-                  <span className="text-neutral-400 block text-[10px]">আঞ্চলিক হাব কোড:</span>
-                  <span className="font-bold text-neutral-900 dark:text-white block font-mono">{logistics.hubCode}</span>
-                  <span className="text-emerald-600 font-mono">দূরত্ব: {logistics.hubDistanceKm} km</span>
+                <div className="p-2.5 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800">
+                  <span className="text-neutral-400 block text-[10px]">অপারেশন হাব:</span>
+                  <span className="font-bold text-neutral-900 dark:text-white block font-mono">{routingPreview.logistics.hubCode || logistics.hubCode}</span>
+                  <span className="text-emerald-600 font-mono tabular-nums">দূরত্ব: {routingPreview.logistics.hubDistanceKm ?? logistics.hubDistanceKm} km</span>
                 </div>
 
-                <div className="p-2 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800">
-                  <span className="text-neutral-400 block text-[10px]">অ্যাসাইনকৃত রাইডার:</span>
-                  <span className={`font-bold block truncate ${logistics.riderFound ? 'text-neutral-900 dark:text-white' : 'text-rose-500'}`}>
-                    {logistics.riderName}
-                  </span>
-                  {logistics.riderFound ? (
+                <div className="p-2.5 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800">
+                  <span className="text-neutral-400 block text-[10px]">রাইডার প্রাপ্যতা:</span>
+                  {routingPreview.routingOutcome === 'SAME_ZONE_ASSIGNED' && routingPreview.logistics.riderFound ? (
                     <>
-                      {logistics.riderVehicle && (
-                        <span className="text-emerald-600 font-mono block text-[10px]">{logistics.riderVehicle}</span>
-                      )}
-                      {logistics.riderDistanceKm !== undefined && (
-                        <span className="text-neutral-500 font-mono text-[10px] block">দূরত্ব: {logistics.riderDistanceKm} km</span>
-                      )}
+                      <span className="font-bold block truncate text-emerald-700 dark:text-emerald-400">
+                        {routingPreview.logistics.riderName}
+                      </span>
+                      <span className="text-neutral-500 font-mono text-[10px] block tabular-nums">
+                        নিজ জোন · দূরত্ব: {routingPreview.logistics.riderDistanceKm} km
+                      </span>
+                    </>
+                  ) : routingPreview.routingOutcome === 'OUT_OF_ZONE_APPROVAL_REQUIRED' ? (
+                    <>
+                      <span className="font-bold block truncate text-amber-700 dark:text-amber-400">
+                        আউট-অব-জোন অনুমোদন প্রয়োজন
+                      </span>
+                      <span className="text-neutral-500 text-[10px] block">
+                        ক্যান্ডিডেট: {routingPreview.candidateOutOfZoneRider?.matchedZoneName}
+                      </span>
                     </>
                   ) : (
-                    <span className="text-neutral-400 text-[10px] block">বর্তমানে কোনো available rider নেই</span>
+                    <>
+                      <span className="font-bold block truncate text-rose-600">
+                        অপেক্ষমাণ (Pending)
+                      </span>
+                      <span className="text-neutral-400 text-[10px] block">বর্তমানে কোনো available rider নেই</span>
+                    </>
                   )}
                 </div>
               </div>
@@ -1079,68 +1180,121 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
             {/* 6. Customer Final Checkout Summary Section */}
             <div className="p-4 bg-neutral-50 dark:bg-neutral-800/80 rounded-2xl border border-neutral-200 dark:border-neutral-700 space-y-3">
-              <div className="flex justify-between items-center border-b border-neutral-200 dark:border-neutral-700 pb-2">
+              <div className="flex justify-between items-center border-b border-neutral-200 dark:border-neutral-700 pb-2 gap-2">
                 <span className="font-black text-neutral-900 dark:text-white text-sm">Customer Final Checkout Summary</span>
-                {paymentChargeResult.rate === 0 ? (
-                  <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-100/80 dark:bg-emerald-950 px-2 py-0.5 rounded-md">
-                    {paymentMethod === 'cod' ? 'COD' : 'Wallet'}: Charge ৳0
-                  </span>
-                ) : (
-                  <span className="text-[11px] font-bold text-purple-700 dark:text-purple-400 bg-purple-100/80 dark:bg-purple-950 px-2 py-0.5 rounded-md">
-                    {paymentMethod === 'online_bkash'
-                      ? 'bKash'
-                      : paymentMethod === 'online_nagad'
-                      ? 'Nagad'
-                      : paymentMethod === 'online_rocket'
-                      ? 'Rocket'
-                      : paymentMethod === 'bank_transfer'
-                      ? 'Bank'
-                      : 'Gateway'}: {paymentChargeResult.percentText} Charge
-                  </span>
-                )}
+                <span className={`text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                  paymentChargeResult.rate === 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-purple-700 dark:text-purple-400'
+                }`}>
+                  {paymentChargeResult.rate === 0
+                    ? `${paymentMethod === 'cod' ? 'COD' : paymentMethod === 'bank_transfer' ? 'Bank' : 'TOMOK Wallet'}: Charge ৳0`
+                    : `${paymentMethod === 'online_bkash'
+                        ? 'bKash'
+                        : paymentMethod === 'online_nagad'
+                        ? 'Nagad'
+                        : paymentMethod === 'online_rocket'
+                        ? 'Rocket'
+                        : 'Gateway'}: ${paymentChargeResult.percentText} Charge`}
+                </span>
               </div>
 
-              <div className="space-y-2 text-xs font-semibold">
+              <div className="space-y-2 text-xs font-semibold tabular-nums">
                 {/* 1. Selling Price */}
                 <div className="flex justify-between items-center text-neutral-800 dark:text-neutral-200">
                   <span>Selling Price</span>
-                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">
-                    {formatPrice(totalSellingPrice)}
+                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm whitespace-nowrap shrink-0">
+                    {formatPrice(checkoutTotals.sellingPriceTotal)}
                   </span>
                 </div>
 
-                {/* 2. Delivery Cost */}
-                <div className="space-y-1">
-                  <div className="flex justify-between items-center text-neutral-700 dark:text-neutral-300">
-                    <span className="flex items-center gap-1.5 flex-wrap">
-                      <span>Delivery Cost</span>
-                      <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800">
-                        {deliveryCalcResult.zoneNameBn} • {isPaurashava ? 'পৌরসভা' : 'গ্রামীণ'}
-                      </span>
-                      <span className="text-[10px] font-mono text-neutral-500 bg-neutral-100 dark:bg-neutral-800 px-1.5 py-0.5 rounded">
-                        {deliveryCalcResult.totalWeightDisplay}
-                      </span>
-                      {distanceKm > 1 && (
-                        <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50 px-1.5 py-0.5 rounded">
-                          {distanceKm} km
+                {/* 2. Delivery Charge & Zone Classification Breakdown */}
+                {(() => {
+                  const snap = deliveryCalcResult.deliverySnapshot;
+                  const baseRateVal = snap?.baseDeliveryCharge ?? shippingCharge;
+                  const weightSurchargeVal = snap?.weightSurcharge ?? 0;
+                  const extraDistVal = snap?.extraDistanceCharge ?? 0;
+                  const specialHandlingVal = (snap?.handlingCharge || 0) + (snap?.paurashavaSurcharge || 0) + (snap?.specialCharge || 0);
+                  const displayZoneLabel =
+                    deliveryCalcResult.deliveryCategory === 'WITHIN_ZONE'
+                      ? `${customerZone.zone_name_bn} (${customerZone.zone_id})`
+                      : `${deliveryCalcResult.zoneNameBn} (${customerZone.zone_id})`;
+
+                  return (
+                    <div className="p-3 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 space-y-1.5 text-[11px]">
+                      <div className="flex justify-between items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                        <span className="font-bold text-neutral-800 dark:text-neutral-200">Delivery Zone</span>
+                        <span className="font-bold text-neutral-900 dark:text-white text-right">
+                          {displayZoneLabel} · {isPaurashava ? 'পৌরসভা' : 'গ্রামীণ'}
                         </span>
+                      </div>
+                      <div className="flex justify-between items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                        <span>Delivery Type</span>
+                        <span className={`font-bold ${deliveryCalcResult.deliveryCategory === 'WITHIN_ZONE' ? 'text-emerald-700 dark:text-emerald-400' : 'text-indigo-700 dark:text-indigo-400'}`}>
+                          {deliveryCalcResult.deliveryCategory === 'WITHIN_ZONE' ? 'Within Zone' : 'Out of Zone'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                        <span>Delivery Mode</span>
+                        <span className="font-medium text-neutral-800 dark:text-neutral-200 text-right">
+                          {snap?.deliveryModeLabel || deliveryCalcResult.deliveryModeLabel}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                        <span>Weight & Distance</span>
+                        <span className="font-mono font-semibold text-neutral-800 dark:text-neutral-200 whitespace-nowrap shrink-0">
+                          {deliveryCalcResult.totalWeightDisplay} · {snap?.effectiveDistanceKm ?? distanceKm} KM
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center gap-2 text-neutral-700 dark:text-neutral-300 border-t border-neutral-100 dark:border-neutral-800 pt-1.5">
+                        <span>Base Rate</span>
+                        <span className="font-mono font-semibold text-neutral-900 dark:text-white whitespace-nowrap shrink-0">
+                          {formatPrice(baseRateVal)}
+                        </span>
+                      </div>
+                      {weightSurchargeVal > 0 && (
+                        <div className="flex justify-between items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                          <span>Weight Surcharge</span>
+                          <span className="font-mono font-semibold text-neutral-900 dark:text-white whitespace-nowrap shrink-0">
+                            {formatPrice(weightSurchargeVal)}
+                          </span>
+                        </div>
                       )}
-                    </span>
-                    <span className="font-mono font-bold text-neutral-900 dark:text-white text-sm">
-                      {formatPrice(shippingCharge)}
-                    </span>
-                  </div>
-                  {deliveryCalcResult.deliverySnapshot?.rateBreakdown && (
-                    <p className="text-[10px] text-neutral-500 font-normal truncate">
-                      {deliveryCalcResult.deliverySnapshot.rateBreakdown}
-                    </p>
-                  )}
-                </div>
+                      {extraDistVal > 0 && (
+                        <div className="flex justify-between items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                          <span>Authorized Distance Surcharge</span>
+                          <span className="font-mono font-semibold text-neutral-900 dark:text-white whitespace-nowrap shrink-0">
+                            {formatPrice(extraDistVal)}
+                          </span>
+                        </div>
+                      )}
+                      {specialHandlingVal > 0 && (
+                        <div className="flex justify-between items-center gap-2 text-neutral-700 dark:text-neutral-300">
+                          <span>Authorized Handling / Special Charge</span>
+                          <span className="font-mono font-semibold text-neutral-900 dark:text-white whitespace-nowrap shrink-0">
+                            {formatPrice(specialHandlingVal)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between items-center gap-2 pt-1.5 border-t border-neutral-200 dark:border-neutral-700 text-xs font-extrabold text-neutral-900 dark:text-white">
+                        <span>Final Delivery Charge</span>
+                        <span className="font-mono text-sm text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
+                          {formatPrice(shippingCharge)}
+                        </span>
+                      </div>
+                      {snap?.rateBreakdown && (
+                        <p className="text-[10px] text-neutral-500 dark:text-neutral-400 font-normal">
+                          {snap.rateBreakdown}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* 3. VAT/Tax */}
                 <div className="flex justify-between items-center text-neutral-700 dark:text-neutral-300">
-                  <span>VAT/Tax</span>
-                  <span className="font-mono font-bold text-neutral-900 dark:text-white text-sm">
+                  <span>VAT/Tax {hasExcludedVat ? '(Excluded)' : '(Included in Selling Price)'}</span>
+                  <span className="font-mono font-bold text-neutral-900 dark:text-white text-sm whitespace-nowrap shrink-0">
                     {formatPrice(taxAmount)}
                   </span>
                 </div>
@@ -1148,8 +1302,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 {/* 4. PV */}
                 <div className="flex justify-between items-center text-amber-700 dark:text-amber-400 bg-amber-50/70 dark:bg-amber-950/40 px-2.5 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800">
                   <span className="font-bold">PV</span>
-                  <span className="font-mono font-extrabold text-sm">
-                    {formatPV(totalPv)} PV
+                  <span className="font-mono font-extrabold text-sm whitespace-nowrap shrink-0">
+                    {formatPV(checkoutTotals.totalPv)} PV
                   </span>
                 </div>
 
@@ -1162,7 +1316,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <span className="font-semibold">
                     Payment Charge{paymentChargeResult.rate > 0 ? ` (${paymentChargeResult.percentText})` : ''}
                   </span>
-                  <span className="font-mono font-bold text-sm">
+                  <span className="font-mono font-bold text-sm whitespace-nowrap shrink-0">
                     {formatPrice(paymentCharge)}
                   </span>
                 </div>
@@ -1171,7 +1325,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 {couponDiscount > 0 && (
                   <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400">
                     <span>Coupon Discount</span>
-                    <span className="font-mono font-bold text-sm">- {formatPrice(couponDiscount)}</span>
+                    <span className="font-mono font-bold text-sm whitespace-nowrap shrink-0">- {formatPrice(couponDiscount)}</span>
                   </div>
                 )}
 
@@ -1181,7 +1335,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 {/* 6. Total Amount */}
                 <div className="pt-1 flex justify-between items-center text-sm font-black text-neutral-900 dark:text-white">
                   <span className="text-sm sm:text-base">Total Amount</span>
-                  <span className="text-emerald-600 dark:text-emerald-400 font-mono text-lg sm:text-xl font-black">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-mono text-lg sm:text-xl font-black whitespace-nowrap shrink-0">
                     {formatPrice(totalPayable)}
                   </span>
                 </div>

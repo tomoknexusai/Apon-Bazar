@@ -1,6 +1,6 @@
 /**
  * Comprehensive Delivery Rate Engine & Logistics Calculator
- * Project: TOMSHOPBD (Ghorer Bazar BD)
+ * Project: APON BAZAR (আপন বাজার)
  * 
  * Implements:
  * 1. Dealer Point Address -> Customer Delivery Address distance calculation (Google Maps / Haversine road model)
@@ -23,6 +23,7 @@ import {
   DeliveryZoneType,
   DistanceRoundingMode,
   DeliveryMode,
+  DeliveryPricingCategory,
   CourierWeightSlab,
   LocalHeavyDistanceSlab,
   LocalHeavyDeliveryConfig,
@@ -31,8 +32,25 @@ import {
   AirCargoConfig,
   DealerPoint,
   RiderIncentiveConfig,
-  OrderDeliverySnapshot
+  OrderDeliverySnapshot,
+  WithinZonePolicyConfig,
+  OutOfZonePolicyConfig,
+  SpecialEmergencyChargeConfig
 } from '../types';
+import {
+  tryResolveZoneFromAddress,
+  canonicalizeZoneId,
+  isSameZone,
+  getZoneById,
+  getZoneCenterCoordinates,
+  resolveValidatedCoordinatesForZone,
+  getStoredZoneRateConfig
+} from '../services/DeliveryZoneService';
+import {
+  getProductZoneDealer,
+  resolveProductPrimaryZoneId,
+  getRegisteredDealers
+} from '../services/DealerInventoryService';
 
 export const DEFAULT_DEALER_POINTS: DealerPoint[] = [
   {
@@ -72,7 +90,7 @@ export const DEFAULT_DEALER_POINTS: DealerPoint[] = [
     division: 'রংপুর',
     district: 'নীলফামারী',
     upazila: 'সৈয়দপুর',
-    zoneId: 'upz_425',
+    zoneId: 'upz_422',
     zoneName: 'Saidpur Zone',
     unionOrArea: 'সৈয়দপুর পৌরসভা',
     latitude: 25.7785,
@@ -95,7 +113,7 @@ export const DEFAULT_DEALER_POINTS: DealerPoint[] = [
     division: 'রংপুর',
     district: 'দিনাজপুর',
     upazila: 'দিনাজপুর সদর',
-    zoneId: 'upz_408',
+    zoneId: 'upz_412',
     zoneName: 'Dinajpur Sadar Zone',
     unionOrArea: 'দিনাজপুর পৌরসভা',
     latitude: 25.6279,
@@ -118,8 +136,8 @@ export const DEFAULT_DEALER_POINTS: DealerPoint[] = [
     division: 'ঢাকা',
     district: 'ঢাকা',
     upazila: 'মিরপুর',
-    zoneId: 'upz_101',
-    zoneName: 'Mirpur Zone',
+    zoneId: 'upz_493',
+    zoneName: 'Dhaka North City Corporation Zone',
     unionOrArea: 'মিরপুর-১০',
     latitude: 23.8069,
     longitude: 90.3687,
@@ -141,8 +159,8 @@ export const DEFAULT_DEALER_POINTS: DealerPoint[] = [
     division: 'চট্টগ্রাম',
     district: 'চট্টগ্রাম',
     upazila: 'কোতোয়ালী',
-    zoneId: 'upz_201',
-    zoneName: 'Kotwali Zone',
+    zoneId: 'upz_498',
+    zoneName: 'Chattogram City Corporation Zone',
     unionOrArea: 'আন্দরকিল্লা',
     latitude: 22.3390,
     longitude: 91.8320,
@@ -164,8 +182,8 @@ export const DEFAULT_DEALER_POINTS: DealerPoint[] = [
     division: 'রাজশাহী',
     district: 'রাজশাহী',
     upazila: 'বোয়ালিয়া',
-    zoneId: 'upz_301',
-    zoneName: 'Boalia Zone',
+    zoneId: 'upz_495',
+    zoneName: 'Rajshahi City Corporation Zone',
     unionOrArea: 'সাহেব বাজার',
     latitude: 24.3750,
     longitude: 88.6050,
@@ -187,7 +205,7 @@ export const DEFAULT_DEALER_POINTS: DealerPoint[] = [
     division: 'সিলেট',
     district: 'সিলেট',
     upazila: 'সিলেট সদর',
-    zoneId: 'upz_501',
+    zoneId: 'upz_281',
     zoneName: 'Sylhet Sadar Zone',
     unionOrArea: 'জিন্দাবাজার',
     latitude: 24.8949,
@@ -294,6 +312,27 @@ export const DEFAULT_RIDER_INCENTIVE: RiderIncentiveConfig = {
   heavyWeightBonusKg50Plus: 120
 };
 
+export const DEFAULT_WITHIN_ZONE_POLICY: WithinZonePolicyConfig = {
+  enabled: true,
+  localRegularEnabled: true,
+  localHeavyEnabled: true,
+  baseCharge: 50
+};
+
+export const DEFAULT_OUT_OF_ZONE_POLICY: OutOfZonePolicyConfig = {
+  enabled: true,
+  courierEnabled: true,
+  roadCargoEnabled: true,
+  customQuoteEnabled: true
+};
+
+export const DEFAULT_SPECIAL_EMERGENCY_CHARGE: SpecialEmergencyChargeConfig = {
+  enabled: false,
+  amount: 0,
+  label: 'Special / Emergency Delivery Surcharge',
+  labelBn: 'জরুরি / বিশেষ ডেলিভারি চার্জ'
+};
+
 export const DEFAULT_SUPER_ADMIN_DELIVERY_CONFIG: SuperAdminDeliveryConfig = {
   id: 'delivery-config-v2',
   version: 2,
@@ -301,6 +340,10 @@ export const DEFAULT_SUPER_ADMIN_DELIVERY_CONFIG: SuperAdminDeliveryConfig = {
   updatedBy: 'SUPER_ADMIN',
   status: 'active',
   emergencyNotice: '',
+  withinZonePolicy: DEFAULT_WITHIN_ZONE_POLICY,
+  outOfZonePolicy: DEFAULT_OUT_OF_ZONE_POLICY,
+  specialEmergencyCharge: DEFAULT_SPECIAL_EMERGENCY_CHARGE,
+  zoneConfigs: {},
   zones: {
     inside_dhaka: {
       id: 'inside_dhaka',
@@ -385,6 +428,10 @@ export const getStoredDeliveryConfig = (): SuperAdminDeliveryConfig => {
         return {
           ...DEFAULT_SUPER_ADMIN_DELIVERY_CONFIG,
           ...parsed,
+          withinZonePolicy: { ...DEFAULT_WITHIN_ZONE_POLICY, ...parsed.withinZonePolicy },
+          outOfZonePolicy: { ...DEFAULT_OUT_OF_ZONE_POLICY, ...parsed.outOfZonePolicy },
+          specialEmergencyCharge: { ...DEFAULT_SPECIAL_EMERGENCY_CHARGE, ...parsed.specialEmergencyCharge },
+          zoneConfigs: parsed.zoneConfigs || {},
           zones: {
             inside_dhaka: { ...DEFAULT_SUPER_ADMIN_DELIVERY_CONFIG.zones.inside_dhaka, ...parsed.zones?.inside_dhaka },
             suburban_dhaka: { ...DEFAULT_SUPER_ADMIN_DELIVERY_CONFIG.zones.suburban_dhaka, ...parsed.zones?.suburban_dhaka },
@@ -536,7 +583,7 @@ export const calculateRoadDistanceKm = (
 };
 
 /**
- * Resolves the closest active Dealer Point for the customer address.
+ * Resolves the closest active Dealer Point for the customer address using canonical Zone ID first.
  */
 export const resolveNearestDealerPoint = (
   customerAddress?: ServiceAddress | null,
@@ -548,19 +595,67 @@ export const resolveNearestDealerPoint = (
 
   if (!customerAddress) return activePoints[0];
 
+  // 1. Canonical Zone ID match first (1 Upazila = 1 Zone)
+  const customerZone = tryResolveZoneFromAddress(customerAddress);
+  const custZoneId = customerZone?.zone_id || canonicalizeZoneId(customerAddress.zoneId);
+  const validCustomerCoords = resolveValidatedCoordinatesForZone(
+    customerAddress.latitude,
+    customerAddress.longitude,
+    customerZone || customerAddress
+  );
+
+  if (custZoneId) {
+    const exactZonePoints = activePoints.filter((p) => {
+      const pZoneId =
+        canonicalizeZoneId(p.zoneId) ||
+        tryResolveZoneFromAddress({ upazila: p.upazila, district: p.district, division: p.division })?.zone_id;
+      return isSameZone(pZoneId, custZoneId);
+    });
+    if (exactZonePoints.length > 0) {
+      return [...exactZonePoints].sort((a, b) => {
+        const aCoords = resolveValidatedCoordinatesForZone(a.latitude, a.longitude, custZoneId);
+        const bCoords = resolveValidatedCoordinatesForZone(b.latitude, b.longitude, custZoneId);
+        return (
+          calculateRoadDistanceKm(aCoords.lat, aCoords.lng, validCustomerCoords.lat, validCustomerCoords.lng).distanceKm -
+          calculateRoadDistanceKm(bCoords.lat, bCoords.lng, validCustomerCoords.lat, validCustomerCoords.lng).distanceKm
+        );
+      })[0];
+    }
+  }
+
+  const custUpz = (customerAddress.upazila || '').trim().toLowerCase();
   const custDist = (customerAddress.district || '').trim().toLowerCase();
   const custDiv = (customerAddress.division || '').trim().toLowerCase();
 
-  // 1. Direct match by district
-  const distMatch = activePoints.find(p => p.district.toLowerCase() === custDist || custDist.includes(p.district.toLowerCase()));
-  if (distMatch) return distMatch;
+  // 2. Direct match by upazila text
+  if (custUpz) {
+    const upzMatch = activePoints.find((p) => p.upazila.toLowerCase() === custUpz || custUpz.includes(p.upazila.toLowerCase()));
+    if (upzMatch) return upzMatch;
+  }
 
-  // 2. Direct match by division
-  const divMatch = activePoints.find(p => p.division.toLowerCase() === custDiv || custDiv.includes(p.division.toLowerCase()));
-  if (divMatch) return divMatch;
+  // 3. Direct match by district
+  if (custDist) {
+    const distMatch = activePoints.find(p => p.district.toLowerCase() === custDist || custDist.includes(p.district.toLowerCase()));
+    if (distMatch) return distMatch;
+  }
 
-  // 3. Fallback to first active point
-  return activePoints[0];
+  // 4. Direct match by division
+  if (custDiv) {
+    const divMatch = activePoints.find(p => p.division.toLowerCase() === custDiv || custDiv.includes(p.division.toLowerCase()));
+    if (divMatch) return divMatch;
+  }
+
+  // 5. Closest by validated coordinates if available
+  return [...activePoints].sort((a, b) => {
+    const aZone = a.zoneId || { upazila: a.upazila, district: a.district, division: a.division };
+    const bZone = b.zoneId || { upazila: b.upazila, district: b.district, division: b.division };
+    const aCoords = resolveValidatedCoordinatesForZone(a.latitude, a.longitude, aZone);
+    const bCoords = resolveValidatedCoordinatesForZone(b.latitude, b.longitude, bZone);
+    return (
+      calculateRoadDistanceKm(aCoords.lat, aCoords.lng, validCustomerCoords.lat, validCustomerCoords.lng).distanceKm -
+      calculateRoadDistanceKm(bCoords.lat, bCoords.lng, validCustomerCoords.lat, validCustomerCoords.lng).distanceKm
+    );
+  })[0];
 };
 
 export const resolveDeliveryZone = (
@@ -787,11 +882,14 @@ export const calculateItemTotalWeight = (
 };
 
 export interface CourierDeliveryResult {
+  deliveryCategory: DeliveryPricingCategory;
   baseCharge: number;
   weightSurcharge: number;
   distanceCharge: number;
   paurashavaSurcharge: number;
   handlingCharge: number;
+  specialCharge: number;
+  isCustomQuote: boolean;
   totalDeliveryCharge: number;
   totalWeightGrams: number;
   totalWeightKg: number;
@@ -838,63 +936,133 @@ export const calculateCourierShippingCharge = (
   customConfig?: SuperAdminDeliveryConfig,
   preferredMode?: DeliveryMode,
   specificDealerPoint?: DealerPoint,
-  ruleOverride?: { isFixed: boolean; fixedCharge: number; ruleName: string }
+  ruleOverride?: { isFixed: boolean; fixedCharge: number; ruleName: string },
+  pricingCategoryOverride?: DeliveryPricingCategory
 ): CourierDeliveryResult => {
   const config = customConfig || getStoredDeliveryConfig();
   const zoneInfo = resolveDeliveryZone(address);
   const zone = (config.zones && config.zones[zoneInfo.zoneId]) || config.zones.inside_dhaka;
 
-  // 1. Resolve Dealer Point & Distance
+  // Priority Step 1: Validate customer delivery zone
+  const customerCanonicalZone = tryResolveZoneFromAddress(address);
+  const customerCanonicalZoneId = customerCanonicalZone?.zone_id || canonicalizeZoneId(address?.zoneId);
+
+  // Priority Step 2: Validate dealer pickup zone
   const dealerPoint = specificDealerPoint || resolveNearestDealerPoint(address, config.dealerPoints);
-  const distanceCalc = calculateRoadDistanceKm(
+  const dealerCanonicalZone =
+    (dealerPoint.zoneId ? tryResolveZoneFromAddress({ zoneId: dealerPoint.zoneId }) : undefined) ||
+    tryResolveZoneFromAddress({ upazila: dealerPoint.upazila, district: dealerPoint.district, division: dealerPoint.division });
+  const dealerCanonicalZoneId = dealerCanonicalZone?.zone_id || canonicalizeZoneId(dealerPoint.zoneId);
+
+  // Priority Step 3: Determine Same-Zone vs Out-of-Zone STRICTLY by Zone IDs (never overridden by weight)
+  const zoneIdsMatch = Boolean(
+    customerCanonicalZoneId &&
+    dealerCanonicalZoneId &&
+    isSameZone(customerCanonicalZoneId, dealerCanonicalZoneId)
+  );
+  const deliveryCategory: DeliveryPricingCategory =
+    pricingCategoryOverride || (zoneIdsMatch ? 'WITHIN_ZONE' : 'OUT_OF_ZONE');
+
+  // Display Zone Labels: Within-Zone NEVER displays misleading "ঢাকার বাইরে"
+  const effectiveDisplayZoneName =
+    deliveryCategory === 'WITHIN_ZONE' && customerCanonicalZone
+      ? customerCanonicalZone.zone_name
+      : customerCanonicalZone?.zone_name || zoneInfo.zoneName;
+  const effectiveDisplayZoneNameBn =
+    deliveryCategory === 'WITHIN_ZONE' && customerCanonicalZone
+      ? customerCanonicalZone.zone_name_bn
+      : customerCanonicalZone
+      ? `${customerCanonicalZone.zone_name_bn} (${zoneInfo.zoneNameBn})`
+      : zoneInfo.zoneNameBn;
+
+  // Priority Step 4: Select matching pricing configuration (Within-Zone vs Out-of-Zone)
+  const zoneOverride = customerCanonicalZoneId ? config.zoneConfigs?.[customerCanonicalZoneId] : undefined;
+  const withinZoneEnabled = (config.withinZonePolicy?.enabled ?? true) && (zoneOverride?.withinZoneEnabled ?? true);
+  const outOfZoneEnabled = (config.outOfZonePolicy?.enabled ?? true) && (zoneOverride?.outOfZoneEnabled ?? true);
+  const storedZoneRates = getStoredZoneRateConfig();
+
+  // Validate coordinates against zones to prevent stale Dhaka / 68.7 KM cross-district distances
+  const validDealerCoords = resolveValidatedCoordinatesForZone(
     dealerPoint.latitude,
     dealerPoint.longitude,
+    dealerCanonicalZone || {
+      zoneId: dealerCanonicalZoneId,
+      upazila: dealerPoint.upazila,
+      district: dealerPoint.district,
+      division: dealerPoint.division
+    }
+  );
+  const validCustomerCoords = resolveValidatedCoordinatesForZone(
     address?.latitude,
     address?.longitude,
+    customerCanonicalZone || address
+  );
+
+  const distanceCalc = calculateRoadDistanceKm(
+    validDealerCoords.lat,
+    validDealerCoords.lng,
+    validCustomerCoords.lat,
+    validCustomerCoords.lng,
     distanceKmArg !== undefined && distanceKmArg >= 0 ? distanceKmArg : (address?.distanceKm || 1)
   );
 
-  const rawDistance = distanceKmArg !== undefined && distanceKmArg >= 0
-    ? distanceKmArg
-    : (address?.distanceKm !== undefined && address.distanceKm > 0 ? address.distanceKm : distanceCalc.distanceKm);
+  let rawDistance =
+    distanceKmArg !== undefined && distanceKmArg >= 0
+      ? distanceKmArg
+      : address?.distanceKm !== undefined && address.distanceKm > 0
+      ? address.distanceKm
+      : distanceCalc.distanceKm;
+
+  if (deliveryCategory === 'WITHIN_ZONE' && distanceKmArg === undefined && !address?.distanceKm && rawDistance > 25) {
+    // Safety guard: same-zone coordinate distance should never exceed realistic upazila bounds
+    const center = getZoneCenterCoordinates(customerCanonicalZone || dealerCanonicalZone);
+    rawDistance = calculateRoadDistanceKm(center.lat, center.lng, validCustomerCoords.lat, validCustomerCoords.lng, 1).distanceKm;
+  }
 
   const effectiveDistance = applyDistanceRounding(rawDistance, config.distanceRule?.roundingMode || 'round_up');
   const totalWeightKg = Number((totalWeightGrams / 1000).toFixed(2));
   const totalWeightDisplay = formatWeightDisplay(totalWeightGrams);
 
-  // 2. Determine Recommended Delivery Mode if not explicitly requested
+  // Delivery Mode Independence: Select logistics vehicle/mode from weight, dimensions, vehicle capacity, & distance
+  // WITHOUT altering geographical pricing classification (WITHIN_ZONE vs OUT_OF_ZONE).
   let resolvedMode: DeliveryMode = preferredMode || 'courier';
   if (!preferredMode) {
     if (totalWeightKg <= 10) {
-      if (effectiveDistance <= 3 && totalWeightKg <= 5) {
+      if (deliveryCategory === 'WITHIN_ZONE' && effectiveDistance <= 5) {
         resolvedMode = 'motorcycle';
       } else {
         resolvedMode = 'courier';
       }
     } else if (totalWeightKg > 10 && totalWeightKg <= 50) {
       const maxLocalKm = config.localHeavyConfig?.maxDistanceKm || 10;
-      if (effectiveDistance <= maxLocalKm && config.localHeavyConfig?.enabled) {
-        resolvedMode = 'motorcycle'; // Local Heavy Delivery
-      } else {
-        resolvedMode = 'road_cargo';
-      }
-    } else if (totalWeightKg > 50 && totalWeightKg <= 200) {
-      resolvedMode = 'road_cargo';
+      const canUseRiderLocalHeavy =
+        deliveryCategory === 'WITHIN_ZONE' &&
+        totalWeightKg <= 25 &&
+        effectiveDistance <= maxLocalKm &&
+        (config.withinZonePolicy?.localHeavyEnabled ?? true);
+      resolvedMode = canUseRiderLocalHeavy ? 'motorcycle' : 'road_cargo';
     } else {
       resolvedMode = 'road_cargo';
     }
   }
 
-  // Precedence 1 & 2: Rule Override (Manual Admin or Product/Category Rule)
+  // Rule Override (Manual Admin or Fixed Product/Category Rule)
   if (ruleOverride && ruleOverride.isFixed) {
     const fixedCharge = ruleOverride.fixedCharge;
     const rateBreakdown = `${ruleOverride.ruleName}: ৳${fixedCharge} (স্থির রেট)`;
     const snapshot: OrderDeliverySnapshot = {
       deliveryZone: zoneInfo.zoneId,
-      deliveryZoneName: zoneInfo.zoneNameBn,
-      zoneNameBn: zoneInfo.zoneNameBn,
-      district: zoneInfo.district || 'ঢাকা',
-      upazila: zoneInfo.upazila || '',
+      deliveryZoneName: effectiveDisplayZoneNameBn,
+      zoneNameBn: effectiveDisplayZoneNameBn,
+      deliveryCategory,
+      originZoneId: dealerCanonicalZoneId || '',
+      originZoneName: dealerCanonicalZone?.zone_name_bn || dealerPoint.zoneName || dealerPoint.upazila,
+      originFullAddress: dealerPoint.address,
+      destinationZoneId: customerCanonicalZoneId || '',
+      destinationZoneName: customerCanonicalZone?.zone_name_bn || effectiveDisplayZoneNameBn,
+      destinationFullAddress: address?.fullServiceAddress || address?.area || '',
+      district: zoneInfo.district || customerCanonicalZone?.district_name || 'ঢাকা',
+      upazila: zoneInfo.upazila || customerCanonicalZone?.upazila_name || '',
       paurashavaOrUnion: address?.unionName || (zoneInfo.isPaurashava ? 'পৌরসভা এলাকা' : 'ইউনিয়ন / গ্রামীণ এলাকা'),
       isPaurashava: zoneInfo.isPaurashava,
       distanceKm: rawDistance,
@@ -909,6 +1077,8 @@ export const calculateCourierShippingCharge = (
       weightSurcharge: 0,
       paurashavaSurcharge: 0,
       handlingCharge: 0,
+      specialCharge: 0,
+      isCustomQuote: false,
       finalDeliveryCharge: fixedCharge,
       rateBreakdown,
       calculatedAt: new Date().toISOString(),
@@ -922,34 +1092,41 @@ export const calculateCourierShippingCharge = (
         address: dealerPoint.address,
         district: dealerPoint.district,
         upazila: dealerPoint.upazila,
-        latitude: dealerPoint.latitude,
-        longitude: dealerPoint.longitude
+        zoneId: dealerCanonicalZoneId,
+        zoneName: dealerCanonicalZone?.zone_name_bn || dealerPoint.zoneName,
+        latitude: validDealerCoords.lat,
+        longitude: validDealerCoords.lng
       },
       customerAddress: {
         address: address?.fullServiceAddress || address?.area || 'গ্রাহকের ঠিকানা',
-        district: zoneInfo.district || 'ঢাকা',
-        upazila: zoneInfo.upazila || '',
+        district: zoneInfo.district || customerCanonicalZone?.district_name || 'ঢাকা',
+        upazila: zoneInfo.upazila || customerCanonicalZone?.upazila_name || '',
+        zoneId: customerCanonicalZoneId,
+        zoneName: customerCanonicalZone?.zone_name_bn || effectiveDisplayZoneNameBn,
         isPaurashava: zoneInfo.isPaurashava,
-        latitude: address?.latitude,
-        longitude: address?.longitude
+        latitude: validCustomerCoords.lat,
+        longitude: validCustomerCoords.lng
       },
       rateVersion: config.version
     };
 
     return {
+      deliveryCategory,
       baseCharge: fixedCharge,
       weightSurcharge: 0,
       distanceCharge: 0,
       paurashavaSurcharge: 0,
       handlingCharge: 0,
+      specialCharge: 0,
+      isCustomQuote: false,
       totalDeliveryCharge: fixedCharge,
       totalWeightGrams,
       totalWeightKg,
       totalWeightDisplay,
       isDhaka: zoneInfo.zoneId === 'inside_dhaka',
       zone: zoneInfo.zoneId,
-      zoneName: zoneInfo.zoneName,
-      zoneNameBn: zoneInfo.zoneNameBn,
+      zoneName: effectiveDisplayZoneName,
+      zoneNameBn: effectiveDisplayZoneNameBn,
       isPaurashava: zoneInfo.isPaurashava,
       weightSlabLabel: 'Override',
       distanceKm: rawDistance,
@@ -960,94 +1137,112 @@ export const calculateCourierShippingCharge = (
       deliveryMode: resolvedMode,
       deliveryModeLabel: 'স্পেশাল রুল ডেলিভারি',
       appliedRule: ruleOverride.ruleName,
-      dealerPoint,
+      dealerPoint: { ...dealerPoint, latitude: validDealerCoords.lat, longitude: validDealerCoords.lng },
       deliverySnapshot: snapshot
     };
   }
 
-  // 3. Calculation by Mode & Weight
-  let baseWeightCharge = 60;
+  // Priority Step 5 & 6: Apply Weight Slab & Distance Rules strictly from Delivery Category
+  let baseWeightCharge = 50;
   let weightSurcharge = 0;
   let distanceCharge = 0;
   let paurashavaSurcharge = 0;
   let handlingCharge = 0;
+  let specialCharge = 0;
+  let isCustomQuote = false;
   let weightSlabLabel = '০–০.৫ কেজি';
   let distanceSlabLabel = '';
   let appliedRule = 'Normal Courier';
-  let deliveryModeLabel = 'কুরিয়ার ডেলিভারি (Courier)';
+  let deliveryModeLabel =
+    resolvedMode === 'road_cargo'
+      ? 'লোকাল হেভি / পিকআপ ভ্যান (Local Heavy)'
+      : resolvedMode === 'motorcycle'
+      ? 'রাইডার এক্সপ্রেস (Motorcycle)'
+      : 'কুরিয়ার ডেলিভারি (Courier)';
   let isOverweight = false;
   let extraKg = 0;
+  let usedLocalHeavyFixedSlab = false;
 
-  // A. LOCAL HEAVY DELIVERY (10–50 KG, within local distance e.g. <= 10 km)
-  const isLocalHeavyEligible =
-    totalWeightKg >= (config.localHeavyConfig?.minWeightKg || 10) &&
-    totalWeightKg <= (config.localHeavyConfig?.maxWeightKg || 50) &&
-    effectiveDistance <= (config.localHeavyConfig?.maxDistanceKm || 10) &&
-    config.localHeavyConfig?.enabled;
+  // BRANCH 1: WITHIN_ZONE (customerZoneId === dealerZoneId)
+  // STRICT RULE: Within-Zone 0-50 KG NEVER uses Out-of-Dhaka Cargo / Road Cargo pricing!
+  if (deliveryCategory === 'WITHIN_ZONE' && resolvedMode !== 'air_cargo' && totalWeightKg <= 50) {
+    const withinBaseRate =
+      zoneOverride?.withinZoneBaseRate ??
+      config.withinZonePolicy?.baseCharge ??
+      storedZoneRates.withinZoneBaseRate ??
+      50;
 
-  if (isLocalHeavyEligible) {
-    appliedRule = 'Local Heavy Delivery (10–50 KG Fixed Distance Slab)';
-    deliveryModeLabel = 'লোকাল হেভি ডেলিভারি (Local Heavy 10-50 KG)';
-    resolvedMode = 'motorcycle';
+    if (totalWeightKg > 10 && totalWeightKg <= 50) {
+      const localHeavyEnabled =
+        withinZoneEnabled &&
+        (config.withinZonePolicy?.localHeavyEnabled ?? true) &&
+        Boolean(config.localHeavyConfig?.enabled);
+      const maxLocalKm = config.localHeavyConfig?.maxDistanceKm || 10;
 
-    const slabs = config.localHeavyConfig?.slabs || DEFAULT_LOCAL_HEAVY_CONFIG.slabs;
-    let matchedSlab = slabs.find((s) => effectiveDistance >= s.minKm && effectiveDistance <= s.maxKm);
-    if (!matchedSlab) {
-      matchedSlab = slabs[slabs.length - 1]; // Default to highest slab if within max distance
-    }
+      if (localHeavyEnabled) {
+        usedLocalHeavyFixedSlab = true;
+        appliedRule = 'Within-Zone Local Heavy Delivery (10–50 KG Fixed Distance Slab)';
+        deliveryModeLabel =
+          resolvedMode === 'road_cargo'
+            ? 'লোকাল হেভি ডেলিভারি (পিকআপ / কাভার্ড ভ্যান - Within Zone)'
+            : 'লোকাল হেভি ডেলিভারি (Within-Zone 10-50 KG)';
 
-    baseWeightCharge = matchedSlab.charge; // FIXED distance slab charge (e.g. 0.8km = ৳50, 2.5km = ৳90, 7km = ৳180)
-    distanceSlabLabel = matchedSlab.label;
-    weightSlabLabel = `১০–৫০ কেজি (${totalWeightDisplay})`;
-    
-    // IMPORTANT: Local Heavy Delivery uses a FIXED distance slab.
-    // Do NOT multiply the local charge by distance.
-    // Do NOT additionally apply normal courier per-kg charges.
-    weightSurcharge = 0;
-    distanceCharge = 0;
-    paurashavaSurcharge = 0;
-  }
-  // B. HEAVY CARGO (50+ KG) or Road Cargo
-  else if (resolvedMode === 'road_cargo' || totalWeightKg > 50) {
-    appliedRule = 'Heavy Road Cargo / Covered Van';
-    deliveryModeLabel = 'রোড কার্গো / কাভার্ড ভ্যান (Road Cargo)';
+        const slabs = config.localHeavyConfig?.slabs || DEFAULT_LOCAL_HEAVY_CONFIG.slabs;
+        const clampedDistance = Math.min(effectiveDistance, maxLocalKm);
+        let matchedSlab = slabs.find((s) => clampedDistance >= s.minKm && clampedDistance <= s.maxKm);
+        if (!matchedSlab) {
+          matchedSlab = slabs[slabs.length - 1];
+        }
 
-    if (totalWeightKg > 50) {
-      const tiers = config.cargoTiers || DEFAULT_CARGO_TIERS;
-      let matchedTier = tiers.find(t => totalWeightKg >= t.minKg && totalWeightKg <= t.maxKg);
-      if (!matchedTier) matchedTier = tiers[tiers.length - 1];
-
-      baseWeightCharge = matchedTier.baseCharge;
-      extraKg = Math.max(0, Math.ceil(totalWeightKg - matchedTier.minKg));
-      weightSurcharge = extraKg * matchedTier.perKgCharge;
-      distanceCharge = Math.ceil(effectiveDistance) * matchedTier.perKmCharge;
-      weightSlabLabel = matchedTier.nameBn;
-      
-      const subtotalCargo = baseWeightCharge + weightSurcharge + distanceCharge;
-      if (subtotalCargo < matchedTier.minTotalCharge) {
-        baseWeightCharge = matchedTier.minTotalCharge;
+        baseWeightCharge = matchedSlab.charge;
+        distanceSlabLabel = matchedSlab.label;
+        weightSlabLabel = `১০–৫০ কেজি (${totalWeightDisplay})`;
         weightSurcharge = 0;
-        distanceCharge = 0;
+        if (effectiveDistance > maxLocalKm) {
+          const extraKm = effectiveDistance - maxLocalKm;
+          distanceCharge = extraKm * (config.distanceRule?.extraPerKmCharge || 10);
+        } else {
+          distanceCharge = 0;
+        }
+        paurashavaSurcharge = 0;
+      } else {
+        // Local Heavy slabs disabled by admin, still keep Within-Zone pricing (never Out-of-Dhaka Cargo!)
+        appliedRule = 'Within-Zone Configured Heavy Delivery (10–50 KG)';
+        deliveryModeLabel =
+          resolvedMode === 'road_cargo'
+            ? 'লোকাল হেভি ভ্যান ডেলিভারি (Within-Zone)'
+            : 'লোকাল হেভি ডেলিভারি (Within-Zone)';
+        baseWeightCharge = withinBaseRate;
+        weightSlabLabel = `১০–৫০ কেজি (${totalWeightDisplay})`;
+        weightSurcharge = 0;
+        if (config.distanceRule?.enabled && effectiveDistance > config.distanceRule.baseDistanceKm) {
+          distanceCharge = (effectiveDistance - config.distanceRule.baseDistanceKm) * (config.distanceRule.extraPerKmCharge || 0);
+        }
       }
     } else {
-      // 10-50 kg beyond 10 km using Road Cargo
-      const rc = config.roadCargoConfig || DEFAULT_ROAD_CARGO_CONFIG;
-      baseWeightCharge = rc.basePickupFee + rc.lastMileFee;
-      handlingCharge = rc.hubHandlingFee + rc.destinationHandlingFee;
-      weightSurcharge = Math.ceil(totalWeightKg) * rc.perKgRate;
-      distanceCharge = Math.ceil(effectiveDistance) * rc.perKmRate;
-      weightSlabLabel = `১০–৫০ কেজি দূরপাল্লা কার্গো (${totalWeightDisplay})`;
+      // WITHIN_ZONE 0–10 KG Local Regular Pricing
+      appliedRule = 'Within-Zone Local Regular Pricing (0–10 KG)';
+      deliveryModeLabel =
+        resolvedMode === 'motorcycle' ? 'লোকাল রাইডার এক্সপ্রেস (Within-Zone)' : 'লোকাল রেগুলার ডেলিভারি (Within-Zone)';
 
-      const sumRc = baseWeightCharge + handlingCharge + weightSurcharge + distanceCharge;
-      if (sumRc < rc.minimumCharge) {
-        baseWeightCharge = rc.minimumCharge;
-        handlingCharge = 0;
-        weightSurcharge = 0;
-        distanceCharge = 0;
+      const courierSlabs = config.courierSlabs || DEFAULT_COURIER_SLABS;
+      const matchedSlab = courierSlabs.find((s) => totalWeightKg >= s.minKg && totalWeightKg <= s.maxKg);
+
+      const slabBase = matchedSlab ? matchedSlab.rateInsideDhaka : (zone.weightRates.weight0To500g || 60);
+      const slabDiff = Math.max(0, slabBase - (courierSlabs[0]?.rateInsideDhaka || 60));
+      baseWeightCharge = withinBaseRate + slabDiff;
+      weightSlabLabel = matchedSlab ? `${matchedSlab.label} (লোকাল)` : '০–০.৫ কেজি (লোকাল)';
+
+      // Paurashava / rural & extra distance charges ONLY if explicitly configured
+      if (config.paurashavaRule?.enabled && !zoneInfo.isPaurashava) {
+        paurashavaSurcharge = config.paurashavaRule.outsidePaurashavaSurcharge || 0;
+      }
+      if (config.distanceRule?.enabled && effectiveDistance > config.distanceRule.baseDistanceKm) {
+        distanceCharge = (effectiveDistance - config.distanceRule.baseDistanceKm) * (config.distanceRule.extraPerKmCharge || 0);
       }
     }
   }
-  // C. AIR CARGO
+  // BRANCH 2: AIR CARGO
   else if (resolvedMode === 'air_cargo') {
     appliedRule = 'Air Cargo Express Delivery';
     deliveryModeLabel = 'এয়ার কার্গো এক্সপ্রেস (Air Cargo)';
@@ -1060,15 +1255,84 @@ export const calculateCourierShippingCharge = (
     distanceCharge = 0;
     weightSlabLabel = `এয়ার কার্গো ফ্রেইট (${totalWeightDisplay})`;
   }
-  // D. NORMAL COURIER / MOTORCYCLE (0–10 KG)
+  // BRANCH 3: HEAVY CARGO (> 50 KG) OR OUT-OF-ZONE 10–50 KG (Road Cargo / Custom Quote)
+  else if (
+    totalWeightKg > 50 ||
+    (deliveryCategory === 'OUT_OF_ZONE' && (totalWeightKg > 10 || resolvedMode === 'road_cargo'))
+  ) {
+    if (totalWeightKg > 50) {
+      appliedRule = `${deliveryCategory === 'WITHIN_ZONE' ? 'Within-Zone' : 'Out-of-Zone'} Heavy Cargo (50+ KG)`;
+      deliveryModeLabel = 'রোড কার্গো / কাভার্ড ভ্যান (Heavy Cargo)';
+      const tiers = config.cargoTiers || DEFAULT_CARGO_TIERS;
+      let matchedTier = tiers.find((t) => totalWeightKg >= t.minKg && totalWeightKg <= t.maxKg);
+      if (!matchedTier) matchedTier = tiers[tiers.length - 1];
+
+      baseWeightCharge = matchedTier.baseCharge;
+      extraKg = Math.max(0, Math.ceil(totalWeightKg - matchedTier.minKg));
+      weightSurcharge = extraKg * matchedTier.perKgCharge;
+      distanceCharge = Math.ceil(effectiveDistance) * matchedTier.perKmCharge;
+      weightSlabLabel = matchedTier.nameBn;
+      isCustomQuote = Boolean(matchedTier.requiresCustomQuote);
+
+      const subtotalCargo = baseWeightCharge + weightSurcharge + distanceCharge;
+      if (subtotalCargo < matchedTier.minTotalCharge) {
+        baseWeightCharge = matchedTier.minTotalCharge;
+        weightSurcharge = 0;
+        distanceCharge = 0;
+      }
+    } else if (
+      deliveryCategory === 'OUT_OF_ZONE' &&
+      config.outOfZonePolicy?.customQuoteEnabled &&
+      config.outOfZonePolicy?.roadCargoEnabled === false
+    ) {
+      appliedRule = 'Out-of-Zone Custom Freight Quotation (10–50 KG)';
+      deliveryModeLabel = 'আউট অব জোন কাস্টম কোটেশন (Custom Quote)';
+      resolvedMode = 'road_cargo';
+      isCustomQuote = true;
+      const rc = config.roadCargoConfig || DEFAULT_ROAD_CARGO_CONFIG;
+      baseWeightCharge = rc.minimumCharge;
+      weightSlabLabel = `১০–৫০ কেজি কাস্টম কোট (${totalWeightDisplay})`;
+    } else {
+      appliedRule = 'Out-of-Zone Road Cargo / Covered Van (10–50 KG)';
+      deliveryModeLabel = 'রোড কার্গো / কাভার্ড ভ্যান (Out-of-Zone Road Cargo)';
+      resolvedMode = 'road_cargo';
+
+      const rc = config.roadCargoConfig || DEFAULT_ROAD_CARGO_CONFIG;
+      baseWeightCharge = rc.basePickupFee + rc.lastMileFee;
+      handlingCharge = rc.hubHandlingFee + rc.destinationHandlingFee;
+      weightSurcharge = Math.ceil(totalWeightKg) * rc.perKgRate;
+      distanceCharge = Math.ceil(effectiveDistance) * rc.perKmRate;
+      weightSlabLabel = `১০–৫০ কেজি আন্তঃজোন কার্গো (${totalWeightDisplay})`;
+
+      const sumRc = baseWeightCharge + handlingCharge + weightSurcharge + distanceCharge;
+      if (sumRc < rc.minimumCharge) {
+        baseWeightCharge = rc.minimumCharge;
+        handlingCharge = 0;
+        weightSurcharge = 0;
+        distanceCharge = 0;
+      }
+    }
+  }
+  // BRANCH 4: OUT-OF-ZONE REGULAR COURIER (0–10 KG)
   else {
-    deliveryModeLabel = resolvedMode === 'motorcycle' ? 'মোটরসাইকেল এক্সপ্রেস (Motorcycle)' : 'রেগুলার কুরিয়ার (Courier)';
-    appliedRule = 'Normal Courier Slabs (0–10 KG)';
+    deliveryModeLabel = 'আউট অব জোন কুরিয়ার (Out-of-Zone Courier)';
+    appliedRule = 'Out-of-Zone Regular Courier Weight Slabs (0–10 KG)';
 
     const courierSlabs = config.courierSlabs || DEFAULT_COURIER_SLABS;
-    const matchedSlab = courierSlabs.find(s => totalWeightKg >= s.minKg && totalWeightKg <= s.maxKg);
+    const matchedSlab = courierSlabs.find((s) => totalWeightKg >= s.minKg && totalWeightKg <= s.maxKg);
 
-    if (matchedSlab) {
+    if (outOfZoneEnabled && (zoneOverride?.outOfZoneBaseRate !== undefined || config.outOfZonePolicy?.baseCharge !== undefined)) {
+      const configuredOutBase = zoneOverride?.outOfZoneBaseRate ?? config.outOfZonePolicy?.baseCharge ?? 100;
+      const slabRate = matchedSlab
+        ? zoneInfo.zoneId === 'inside_dhaka'
+          ? matchedSlab.rateInsideDhaka
+          : zoneInfo.zoneId === 'suburban_dhaka'
+          ? matchedSlab.rateSuburban
+          : matchedSlab.rateOutsideDhaka
+        : 100;
+      baseWeightCharge = Math.max(configuredOutBase, slabRate);
+      weightSlabLabel = matchedSlab ? matchedSlab.label : '০–০.৫ কেজি (আউট অব জোন)';
+    } else if (matchedSlab) {
       weightSlabLabel = matchedSlab.label;
       if (zoneInfo.zoneId === 'inside_dhaka') {
         baseWeightCharge = matchedSlab.rateInsideDhaka;
@@ -1078,11 +1342,13 @@ export const calculateCourierShippingCharge = (
         baseWeightCharge = matchedSlab.rateOutsideDhaka;
       }
     } else if (totalWeightKg > 10) {
-      // Over 10kg courier fallback
       const topSlab = courierSlabs[courierSlabs.length - 1];
-      const baseTop = zoneInfo.zoneId === 'inside_dhaka'
-        ? topSlab.rateInsideDhaka
-        : (zoneInfo.zoneId === 'suburban_dhaka' ? topSlab.rateSuburban : topSlab.rateOutsideDhaka);
+      const baseTop =
+        zoneInfo.zoneId === 'inside_dhaka'
+          ? topSlab.rateInsideDhaka
+          : zoneInfo.zoneId === 'suburban_dhaka'
+          ? topSlab.rateSuburban
+          : topSlab.rateOutsideDhaka;
 
       baseWeightCharge = baseTop;
       extraKg = Math.ceil(totalWeightKg - 10);
@@ -1094,46 +1360,68 @@ export const calculateCourierShippingCharge = (
       weightSlabLabel = '০–০.৫ কেজি';
     }
 
-    // Paurashava Status Surcharge for Courier
     if (config.paurashavaRule?.enabled && !zoneInfo.isPaurashava) {
       paurashavaSurcharge = config.paurashavaRule.outsidePaurashavaSurcharge || 0;
     }
-
-    // Distance Charge for Courier
     if (config.distanceRule?.enabled && effectiveDistance > config.distanceRule.baseDistanceKm) {
-      const extraDist = effectiveDistance - config.distanceRule.baseDistanceKm;
-      distanceCharge = extraDist * (config.distanceRule.extraPerKmCharge || 0);
+      distanceCharge = (effectiveDistance - config.distanceRule.baseDistanceKm) * (config.distanceRule.extraPerKmCharge || 0);
     }
   }
 
-  // Combine Total
-  let totalDeliveryCharge = baseWeightCharge + weightSurcharge + distanceCharge + paurashavaSurcharge + handlingCharge;
+  // Priority Step 6: Authorized Special / Emergency Delivery Charge (Global or Zone Admin override)
+  if (zoneOverride?.specialChargeEnabled && (zoneOverride.specialChargeAmount || 0) > 0) {
+    specialCharge = Number(zoneOverride.specialChargeAmount || 0);
+  } else if (config.specialEmergencyCharge?.enabled && (config.specialEmergencyCharge.amount || 0) > 0) {
+    specialCharge = Number(config.specialEmergencyCharge.amount || 0);
+  }
 
-  // Product base cost floor if set
-  if (productBaseCost !== undefined && productBaseCost > totalDeliveryCharge) {
+  // Priority Step 7: Final Delivery Charge
+  let totalDeliveryCharge =
+    baseWeightCharge + weightSurcharge + distanceCharge + paurashavaSurcharge + handlingCharge + specialCharge;
+
+  // Product base cost floor ONLY if out-of-zone or higher than within-zone non-slab rule
+  if (!usedLocalHeavyFixedSlab && productBaseCost !== undefined && productBaseCost > totalDeliveryCharge) {
     totalDeliveryCharge = productBaseCost;
   }
 
-  // Build Breakdown
+  // Build Breakdown (Never prints 'ঢাকার বাইরে' on Within-Zone orders)
+  const categoryLabelBn = deliveryCategory === 'WITHIN_ZONE' ? 'একই জোন (Within-Zone)' : 'আউট অব জোন (Out-of-Zone)';
   const breakdownParts: string[] = [];
-  if (isLocalHeavyEligible) {
-    breakdownParts.push(`লোকাল হেভি ডেলিভারি (${distanceSlabLabel}): ৳${baseWeightCharge}`);
+  if (usedLocalHeavyFixedSlab) {
+    breakdownParts.push(`${categoryLabelBn} • ${effectiveDisplayZoneNameBn} লোকাল হেভি (${distanceSlabLabel}): ৳${baseWeightCharge}`);
+    if (distanceCharge > 0) breakdownParts.push(`অতিরিক্ত দূরত্ব (${effectiveDistance} কিমি): ৳${distanceCharge}`);
   } else {
-    breakdownParts.push(`${zoneInfo.zoneNameBn} বেস রেট (${weightSlabLabel}): ৳${baseWeightCharge}`);
+    breakdownParts.push(`${categoryLabelBn} • ${effectiveDisplayZoneNameBn} (${weightSlabLabel}): ৳${baseWeightCharge}`);
     if (weightSurcharge > 0) breakdownParts.push(`ওজন সারচার্জ: ৳${weightSurcharge}`);
     if (handlingCharge > 0) breakdownParts.push(`হ্যান্ডলিং ফি: ৳${handlingCharge}`);
-    if (paurashavaSurcharge > 0) breakdownParts.push(`পৌরসভার বাইরের এলাকা সারচার্জ: ৳${paurashavaSurcharge}`);
-    if (distanceCharge > 0) breakdownParts.push(`দূরত্ব চার্জ (${effectiveDistance} কিমি): ৳${distanceCharge}`);
+    if (paurashavaSurcharge > 0) breakdownParts.push(`পৌরসভার বাইরে: ৳${paurashavaSurcharge}`);
+    if (distanceCharge > 0) breakdownParts.push(`দূরত্ব (${effectiveDistance} কিমি): ৳${distanceCharge}`);
+  }
+  if (specialCharge > 0) {
+    breakdownParts.push(`${config.specialEmergencyCharge?.labelBn || 'বিশেষ জরুরি চার্জ'}: ৳${specialCharge}`);
   }
 
   const rateBreakdown = breakdownParts.join(' + ');
 
+  const normalizedDealerPoint: DealerPoint = {
+    ...dealerPoint,
+    latitude: validDealerCoords.lat,
+    longitude: validDealerCoords.lng
+  };
+
   const deliverySnapshot: OrderDeliverySnapshot = {
     deliveryZone: zoneInfo.zoneId,
-    deliveryZoneName: zoneInfo.zoneNameBn,
-    zoneNameBn: zoneInfo.zoneNameBn,
-    district: zoneInfo.district || 'ঢাকা',
-    upazila: zoneInfo.upazila || '',
+    deliveryZoneName: effectiveDisplayZoneNameBn,
+    zoneNameBn: effectiveDisplayZoneNameBn,
+    deliveryCategory,
+    originZoneId: dealerCanonicalZoneId || '',
+    originZoneName: dealerCanonicalZone?.zone_name_bn || dealerPoint.zoneName || dealerPoint.upazila,
+    originFullAddress: dealerPoint.address,
+    destinationZoneId: customerCanonicalZoneId || '',
+    destinationZoneName: customerCanonicalZone?.zone_name_bn || effectiveDisplayZoneNameBn,
+    destinationFullAddress: address?.fullServiceAddress || address?.area || '',
+    district: zoneInfo.district || customerCanonicalZone?.district_name || 'ঢাকা',
+    upazila: zoneInfo.upazila || customerCanonicalZone?.upazila_name || '',
     paurashavaOrUnion: address?.unionName || (zoneInfo.isPaurashava ? 'পৌরসভা এলাকা' : 'ইউনিয়ন / গ্রামীণ এলাকা'),
     isPaurashava: zoneInfo.isPaurashava,
     distanceKm: rawDistance,
@@ -1149,6 +1437,8 @@ export const calculateCourierShippingCharge = (
     weightSurcharge,
     paurashavaSurcharge,
     handlingCharge,
+    specialCharge,
+    isCustomQuote,
     finalDeliveryCharge: totalDeliveryCharge,
     rateBreakdown,
     calculatedAt: new Date().toISOString(),
@@ -1162,34 +1452,41 @@ export const calculateCourierShippingCharge = (
       address: dealerPoint.address,
       district: dealerPoint.district,
       upazila: dealerPoint.upazila,
-      latitude: dealerPoint.latitude,
-      longitude: dealerPoint.longitude
+      zoneId: dealerCanonicalZoneId,
+      zoneName: dealerCanonicalZone?.zone_name_bn || dealerPoint.zoneName,
+      latitude: validDealerCoords.lat,
+      longitude: validDealerCoords.lng
     },
     customerAddress: {
       address: address?.fullServiceAddress || address?.area || 'গ্রাহকের ডেলিভারি ঠিকানা',
-      district: zoneInfo.district || 'ঢাকা',
-      upazila: zoneInfo.upazila || '',
+      district: zoneInfo.district || customerCanonicalZone?.district_name || 'ঢাকা',
+      upazila: zoneInfo.upazila || customerCanonicalZone?.upazila_name || '',
+      zoneId: customerCanonicalZoneId,
+      zoneName: customerCanonicalZone?.zone_name_bn || effectiveDisplayZoneNameBn,
       isPaurashava: zoneInfo.isPaurashava,
-      latitude: address?.latitude,
-      longitude: address?.longitude
+      latitude: validCustomerCoords.lat,
+      longitude: validCustomerCoords.lng
     },
     rateVersion: config.version
   };
 
   return {
+    deliveryCategory,
     baseCharge: baseWeightCharge,
     weightSurcharge,
     distanceCharge,
     paurashavaSurcharge,
     handlingCharge,
+    specialCharge,
+    isCustomQuote,
     totalDeliveryCharge,
     totalWeightGrams,
     totalWeightKg,
     totalWeightDisplay,
     isDhaka: zoneInfo.zoneId === 'inside_dhaka',
     zone: zoneInfo.zoneId,
-    zoneName: zoneInfo.zoneName,
-    zoneNameBn: zoneInfo.zoneNameBn,
+    zoneName: effectiveDisplayZoneName,
+    zoneNameBn: effectiveDisplayZoneNameBn,
     isPaurashava: zoneInfo.isPaurashava,
     weightSlabLabel,
     distanceKm: rawDistance,
@@ -1200,12 +1497,13 @@ export const calculateCourierShippingCharge = (
     deliveryMode: resolvedMode,
     deliveryModeLabel,
     appliedRule,
-    dealerPoint,
+    dealerPoint: normalizedDealerPoint,
     deliverySnapshot
   };
 };
 
 export interface CartShipmentSummary {
+  deliveryCategory: DeliveryPricingCategory;
   totalDeliveryCharge: number;
   totalDeliveryCost: number;
   totalWeightGrams: number;
@@ -1230,6 +1528,7 @@ export interface CartShipmentSummary {
     deliveryCharge: number;
     breakdown: string;
     deliveryMode: DeliveryMode;
+    deliveryCategory: DeliveryPricingCategory;
     snapshot?: OrderDeliverySnapshot;
   }>;
 }
@@ -1247,7 +1546,7 @@ export type CartDeliveryItemInput =
 
 /**
  * Calculates total shipment weight and delivery charge for the cart or direct order.
- * Groups by Dealer/Vendor if items ship from different locations and sums them.
+ * Resolves each vendor/dealer's true Zone & DealerPoint and checks Within-Zone vs Out-of-Zone pricing.
  */
 export const calculateCartDelivery = (
   cartItems: CartDeliveryItemInput[],
@@ -1256,7 +1555,11 @@ export const calculateCartDelivery = (
   fallbackProductsArg?: Product[],
   distanceKmArg?: number,
   configArg?: SuperAdminDeliveryConfig,
-  preferredMode?: DeliveryMode
+  preferredMode?: DeliveryMode,
+  options?: {
+    pricingCategoryOverride?: DeliveryPricingCategory;
+    specificDealerPoint?: DealerPoint;
+  }
 ): CartShipmentSummary => {
   const config = configArg || getStoredDeliveryConfig();
 
@@ -1287,8 +1590,10 @@ export const calculateCartDelivery = (
   }
 
   const zoneInfo = resolveDeliveryZone(resolvedAddress);
+  const customerCanonicalZone = tryResolveZoneFromAddress(resolvedAddress);
+  const customerCanonZoneId = customerCanonicalZone?.zone_id || canonicalizeZoneId(resolvedAddress?.zoneId);
   const isInsideDhaka = zoneInfo.zoneId === 'inside_dhaka';
-  const primaryDealerPoint = resolveNearestDealerPoint(resolvedAddress, config.dealerPoints);
+  const primaryDealerPoint = options?.specificDealerPoint || resolveNearestDealerPoint(resolvedAddress, config.dealerPoints);
 
   if (!cartItems || cartItems.length === 0) {
     const singleResult = calculateCourierShippingCharge(
@@ -1298,10 +1603,13 @@ export const calculateCartDelivery = (
       distanceKmArg,
       config,
       preferredMode,
-      primaryDealerPoint
+      primaryDealerPoint,
+      undefined,
+      options?.pricingCategoryOverride
     );
 
     return {
+      deliveryCategory: singleResult.deliveryCategory,
       totalDeliveryCharge: singleResult.totalDeliveryCharge,
       totalDeliveryCost: singleResult.totalDeliveryCharge,
       totalWeightGrams: 250,
@@ -1310,29 +1618,88 @@ export const calculateCartDelivery = (
       isMultiShipment: false,
       isInsideDhaka,
       zone: zoneInfo.zoneId,
-      zoneNameBn: zoneInfo.zoneNameBn,
+      zoneNameBn: singleResult.zoneNameBn,
       isPaurashava: zoneInfo.isPaurashava,
       deliveryMode: singleResult.deliveryMode,
       deliveryModeLabel: singleResult.deliveryModeLabel,
-      dealerPoint: primaryDealerPoint,
+      dealerPoint: singleResult.dealerPoint,
       deliverySnapshot: singleResult.deliverySnapshot,
       shipments: []
     };
   }
 
-  // Group items by dealer point or vendor
+  const activeDealerPoints = (config.dealerPoints && config.dealerPoints.length > 0 ? config.dealerPoints : DEFAULT_DEALER_POINTS).filter(
+    dp => dp.isActive
+  );
+
+  // Group items by resolved zone-matching dealer first (checking multi-zone dealerStocks before primary dealer)
   const vendorGroups: Record<string, { name: string; items: CartDeliveryItemInput[]; dealerPoint?: DealerPoint }> = {};
 
   for (const item of cartItems) {
     const prod = item.product || fallbackProducts?.find((p) => p.id === item.productId);
-    const vendorKey = prod?.vendorId || prod?.warehouseId || primaryDealerPoint.id;
-    const vendorName = prod?.vendorShopName || prod?.warehouseName || primaryDealerPoint.name;
+
+    // Check if the product has an active dealer / stock specifically in the customer's canonical zone
+    const sameZoneStockDealer = prod && customerCanonZoneId ? getProductZoneDealer(prod, customerCanonZoneId) : undefined;
+    const prodPrimaryZoneId = prod
+      ? resolveProductPrimaryZoneId(prod) ||
+        canonicalizeZoneId(prod.zone_id) ||
+        tryResolveZoneFromAddress({ upazila: prod.upazila, district: prod.district })?.zone_id
+      : undefined;
+
+    const effectiveZoneId = sameZoneStockDealer?.zoneId || prodPrimaryZoneId;
+    const effectiveDealerId = sameZoneStockDealer?.dealerId || prod?.dealer_id || prod?.vendorId || prod?.warehouseId || primaryDealerPoint.id;
+    const vendorKey = effectiveZoneId ? `${effectiveDealerId}::${effectiveZoneId}` : effectiveDealerId;
+    const vendorName =
+      sameZoneStockDealer?.tradeLicenseBusinessName ||
+      prod?.dealer_shop_name ||
+      prod?.vendorShopName ||
+      prod?.warehouseName ||
+      primaryDealerPoint.name;
 
     if (!vendorGroups[vendorKey]) {
+      let groupDealerPoint: DealerPoint | undefined = options?.specificDealerPoint;
+      if (!groupDealerPoint && prod) {
+        groupDealerPoint = activeDealerPoints.find(
+          (dp) =>
+            dp.dealerId === effectiveDealerId ||
+            dp.id === effectiveDealerId ||
+            (effectiveZoneId && isSameZone(dp.zoneId, effectiveZoneId))
+        );
+
+        // If no DealerPoint exists in config for a valid multi-zone dealer/product, build a clean DealerPoint from metadata
+        if (!groupDealerPoint && (sameZoneStockDealer || effectiveZoneId)) {
+          const zObj = effectiveZoneId ? getZoneById(effectiveZoneId) : undefined;
+          const regDealer = getRegisteredDealers().find((d) => d.dealerId === effectiveDealerId || (effectiveZoneId && isSameZone(d.zoneId, effectiveZoneId)));
+          const center = getZoneCenterCoordinates(zObj || effectiveZoneId);
+          groupDealerPoint = {
+            id: effectiveDealerId,
+            name: vendorName,
+            tradeLicenseBusinessName: vendorName,
+            dealerOwnerName: sameZoneStockDealer?.dealerOwnerName || regDealer?.dealerOwnerName,
+            dealerId: effectiveDealerId,
+            code: effectiveDealerId,
+            contactPerson: sameZoneStockDealer?.dealerOwnerName || regDealer?.dealerOwnerName || 'স্বত্বাধিকারী',
+            contactPhone: sameZoneStockDealer?.contactPhone || regDealer?.contactPhone || '',
+            address: sameZoneStockDealer?.address || regDealer?.address || zObj?.zone_point_address || '',
+            division: sameZoneStockDealer?.division || regDealer?.division || zObj?.division_name || '',
+            district: sameZoneStockDealer?.district || regDealer?.district || zObj?.district_name || '',
+            upazila: sameZoneStockDealer?.upazila || regDealer?.upazila || zObj?.upazila_name || '',
+            zoneId: effectiveZoneId,
+            zoneName: zObj?.zone_name_bn || sameZoneStockDealer?.zoneName,
+            unionOrArea: sameZoneStockDealer?.upazila || zObj?.upazila_name || '',
+            latitude: center.lat,
+            longitude: center.lng,
+            coverageRadiusKm: 25,
+            isActive: true,
+            supportedModes: ['motorcycle', 'courier', 'road_cargo']
+          };
+        }
+      }
+
       vendorGroups[vendorKey] = {
         name: vendorName,
         items: [],
-        dealerPoint: primaryDealerPoint
+        dealerPoint: groupDealerPoint || primaryDealerPoint
       };
     }
     vendorGroups[vendorKey].items.push(item);
@@ -1344,10 +1711,13 @@ export const calculateCartDelivery = (
   let grandDeliveryCharge = 0;
   let grandTotalWeightGrams = 0;
   let primarySnapshot: OrderDeliverySnapshot | undefined;
+  let primaryDealerPointResolved: DealerPoint | undefined;
   let dominantMode: DeliveryMode = 'courier';
   let dominantModeLabel = 'কুরিয়ার ডেলিভারি';
+  let dominantZoneNameBn = customerCanonicalZone?.zone_name_bn || zoneInfo.zoneNameBn;
+  let dominantCategory: DeliveryPricingCategory = options?.pricingCategoryOverride || 'WITHIN_ZONE';
 
-  const shipments = groupKeys.map((key) => {
+  const shipments = groupKeys.map((key, idx) => {
     const group = vendorGroups[key];
     let groupWeightGrams = 0;
     let maxBaseCost: number | undefined = undefined;
@@ -1369,28 +1739,37 @@ export const calculateCartDelivery = (
       distanceKmArg,
       config,
       preferredMode,
-      group.dealerPoint || primaryDealerPoint
+      group.dealerPoint || primaryDealerPoint,
+      undefined,
+      options?.pricingCategoryOverride
     );
 
     grandDeliveryCharge += courierResult.totalDeliveryCharge;
     grandTotalWeightGrams += groupWeightGrams;
 
+    if (idx === 0 || courierResult.deliveryCategory === 'OUT_OF_ZONE') {
+      dominantCategory = courierResult.deliveryCategory;
+    }
+
     if (!primarySnapshot) {
       primarySnapshot = courierResult.deliverySnapshot;
+      primaryDealerPointResolved = courierResult.dealerPoint;
       dominantMode = courierResult.deliveryMode;
       dominantModeLabel = courierResult.deliveryModeLabel;
+      dominantZoneNameBn = courierResult.zoneNameBn;
     }
 
     return {
       vendorOrDealerId: key,
       vendorOrDealerName: group.name,
-      dealerPoint: group.dealerPoint || primaryDealerPoint,
+      dealerPoint: courierResult.dealerPoint,
       itemsCount: group.items.reduce((acc, curr) => acc + curr.quantity, 0),
       weightGrams: groupWeightGrams,
       weightDisplay: formatWeightDisplay(groupWeightGrams),
       deliveryCharge: courierResult.totalDeliveryCharge,
       breakdown: courierResult.rateBreakdown,
       deliveryMode: courierResult.deliveryMode,
+      deliveryCategory: courierResult.deliveryCategory,
       snapshot: courierResult.deliverySnapshot
     };
   });
@@ -1398,6 +1777,7 @@ export const calculateCartDelivery = (
   if (primarySnapshot && isMultiShipment) {
     primarySnapshot = {
       ...primarySnapshot,
+      deliveryCategory: dominantCategory,
       totalWeightGrams: grandTotalWeightGrams,
       totalWeightKg: Number((grandTotalWeightGrams / 1000).toFixed(2)),
       finalDeliveryCharge: grandDeliveryCharge,
@@ -1406,6 +1786,7 @@ export const calculateCartDelivery = (
   }
 
   return {
+    deliveryCategory: dominantCategory,
     totalDeliveryCharge: grandDeliveryCharge,
     totalDeliveryCost: grandDeliveryCharge,
     totalWeightGrams: grandTotalWeightGrams,
@@ -1414,11 +1795,11 @@ export const calculateCartDelivery = (
     isMultiShipment,
     isInsideDhaka,
     zone: zoneInfo.zoneId,
-    zoneNameBn: zoneInfo.zoneNameBn,
+    zoneNameBn: dominantCategory === 'WITHIN_ZONE' && customerCanonicalZone ? customerCanonicalZone.zone_name_bn : dominantZoneNameBn,
     isPaurashava: zoneInfo.isPaurashava,
     deliveryMode: dominantMode,
     deliveryModeLabel: dominantModeLabel,
-    dealerPoint: primaryDealerPoint,
+    dealerPoint: primaryDealerPointResolved || primaryDealerPoint,
     deliverySnapshot: primarySnapshot,
     shipments
   };

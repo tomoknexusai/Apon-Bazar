@@ -26,12 +26,19 @@ import {
 } from './companyAccountsAuthStore';
 import { isValidEmailAddress } from './companySettingsStore';
 import { getEmailProviderConfig } from './emailService';
+import { isApprovedRole, normalizeRoleList, normalizeUserRole } from '../lib/rbac';
 import {
   getZoneById,
   getZoneByUpazila,
   resolveZoneFromNameOrText,
   type DeliveryZone
 } from '../services/DeliveryZoneService';
+
+export const CONFIRMED_DEMO_STAFF_IDS = new Set([
+  'usr-rider-06',
+  'usr-rider-08',
+  'usr-vendor-04'
+]);
 
 function syncDealerZoneAndAddress(params: {
   isDealer: boolean;
@@ -58,7 +65,7 @@ function syncDealerZoneAndAddress(params: {
     id: `addr-${params.fallbackUserId}`,
     userId: params.fallbackUserId,
     title: params.isDealer ? 'Store Outlet' : 'Rider Residence',
-    userType: params.isDealer ? 'vendor' : 'delivery_rider',
+    userType: params.isDealer ? 'seller' : 'delivery_rider',
     division: '',
     district: '',
     upazila: '',
@@ -232,125 +239,17 @@ function normalizePhone(raw?: string): string {
 
 function sanitizeStaffAccount(rec: StoredStaffAccountRecord): ManagedStaffAccount {
   const { passwordHash: _hash, ...rest } = rec;
-  return rest;
+  const primaryRole = normalizeUserRole(rest.primaryRole || (rest.roleGroup === 'rider' ? 'delivery_rider' : 'seller'));
+  const roles = normalizeRoleList(rest.roles, primaryRole);
+  return {
+    ...rest,
+    primaryRole,
+    roles
+  };
 }
 
 function buildSeededStaffAccounts(): StoredStaffAccountRecord[] {
-  return [
-    {
-      id: 'usr-rider-06',
-      username: 'AponR-000001',
-      permanentMemberId: 'AponR-000001',
-      aponUniqueId: 'AponR-000001',
-      fullName: 'রাশেদুল হাসান (Delivery Rider)',
-      email: 'rider@aponbazar.com',
-      mobileNumber: '+8801511000006',
-      roleGroup: 'rider',
-      primaryRole: 'delivery_rider',
-      roles: ['delivery_rider'],
-      accountStatus: 'active',
-      mustChangePassword: false,
-      passwordSetBySuperAdmin: false,
-      passwordHash: '',
-      vehicleType: 'Motorcycle (125cc)',
-      vehicleRegNumber: 'DHK-METRO-LA-4512',
-      drivingLicenseNumber: 'DL-DHK-2026-8841',
-      createdAt: '2026-01-15T00:00:00.000Z',
-      updatedAt: '2026-01-15T00:00:00.000Z',
-      mandatoryAddress: {
-        id: 'addr-rider-06',
-        userId: 'usr-rider-06',
-        title: 'Rider Residence',
-        userType: 'delivery_rider',
-        division: 'ঢাকা',
-        district: 'ঢাকা',
-        upazila: 'মিরপুর',
-        unionName: 'মিরপুর-১০',
-        area: 'ব্লক সি, লাইন ২',
-        postalCode: '1216',
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-15T00:00:00.000Z',
-        updatedAt: '2026-01-15T00:00:00.000Z'
-      }
-    },
-    {
-      id: 'usr-rider-08',
-      username: 'AponR-000002',
-      permanentMemberId: 'AponR-000002',
-      aponUniqueId: 'AponR-000002',
-      fullName: 'মোঃ আব্বাস মিয়া (Rider)',
-      email: 'abbas.mia@aponbazar.com',
-      mobileNumber: '01712345678',
-      roleGroup: 'rider',
-      primaryRole: 'delivery_rider',
-      roles: ['delivery_rider', 'customer'],
-      accountStatus: 'active',
-      mustChangePassword: false,
-      passwordSetBySuperAdmin: false,
-      passwordHash: '',
-      vehicleType: 'Motorcycle (110cc)',
-      vehicleRegNumber: 'DHK-METRO-HA-3120',
-      drivingLicenseNumber: 'DL-DHK-2026-7712',
-      createdAt: '2026-01-18T00:00:00.000Z',
-      updatedAt: '2026-01-18T00:00:00.000Z',
-      mandatoryAddress: {
-        id: 'addr-rider-08',
-        userId: 'usr-rider-08',
-        title: 'Rider Station / Hub Area',
-        userType: 'delivery_rider',
-        division: 'ঢাকা',
-        district: 'ঢাকা',
-        upazila: 'মিরপুর',
-        unionName: 'মিরপুর-১০',
-        area: 'মিরপুর মডেল থানা সংলগ্ন',
-        postalCode: '1216',
-        fullServiceAddress: 'মিরপুর মডেল থানা সংলগ্ন, মিরপুর-১০, মিরপুর, ঢাকা',
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-18T00:00:00.000Z',
-        updatedAt: '2026-01-18T00:00:00.000Z'
-      }
-    },
-    {
-      id: 'usr-vendor-04',
-      username: 'AponVDS-000001',
-      permanentMemberId: 'AponVDS-000001',
-      aponUniqueId: 'AponVDS-000001',
-      fullName: 'মোঃ জহিরুল ইসলাম (Dealer)',
-      email: 'dealer@aponbazar.com',
-      mobileNumber: '+8801911000004',
-      roleGroup: 'dealer',
-      primaryRole: 'dealer',
-      roles: ['dealer', 'vendor'],
-      accountStatus: 'active',
-      mustChangePassword: false,
-      passwordSetBySuperAdmin: false,
-      passwordHash: '',
-      shopName: 'APON BAZAR চট্টগ্রাম প্রধান ডিলার পয়েন্ট',
-      businessType: 'Dealer',
-      tradeLicenseBusinessName: 'জহিরুল ইসলাম এন্টারপ্রাইজ',
-      tradeLicenseNumber: 'TRAD/CTG/2026/88492',
-      dealerOwnerName: 'মোঃ জহিরুল ইসলাম',
-      zoneId: 'ctg-kotwali',
-      zoneName: 'কোতোয়ালী, চট্টগ্রাম',
-      createdAt: '2026-01-10T00:00:00.000Z',
-      updatedAt: '2026-01-10T00:00:00.000Z',
-      mandatoryAddress: {
-        id: 'addr-ven-04',
-        userId: 'usr-vendor-04',
-        title: 'Store Outlet',
-        userType: 'vendor',
-        division: 'চট্টগ্রাম',
-        district: 'চট্টগ্রাম',
-        upazila: 'কোতোয়ালী',
-        unionName: 'আন্দরকিল্লা',
-        area: 'দোকান ১২, নিউ মার্কেট লেন',
-        postalCode: '4000',
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-10T00:00:00.000Z',
-        updatedAt: '2026-01-10T00:00:00.000Z'
-      }
-    }
-  ];
+  return [];
 }
 
 export interface UniquenessExternalCheck {
@@ -398,18 +297,27 @@ export function createStaffAccountsAuthStore(
         const raw = fs.readFileSync(storePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<StaffAccountsStorePayload>;
         if (Array.isArray(parsed?.accounts)) {
-          const existingIds = new Set(parsed.accounts.map((a) => a.id));
-          const merged = [...parsed.accounts];
           let changed = false;
-          for (const seed of seeds) {
-            if (!existingIds.has(seed.id)) {
-              merged.push(seed);
+          const normalized = parsed.accounts.map((acc) => {
+            const normPrimary = normalizeUserRole(
+              acc.primaryRole || (acc.roleGroup === 'rider' ? 'delivery_rider' : 'seller')
+            );
+            const normRoles = normalizeRoleList(acc.roles, normPrimary);
+            if (
+              acc.primaryRole !== normPrimary ||
+              JSON.stringify(acc.roles) !== JSON.stringify(normRoles)
+            ) {
               changed = true;
             }
-          }
+            return {
+              ...acc,
+              primaryRole: normPrimary,
+              roles: normRoles
+            };
+          });
           const payload: StaffAccountsStorePayload = {
             version: 1,
-            accounts: merged,
+            accounts: normalized,
             auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : []
           };
           if (changed) {
@@ -419,7 +327,7 @@ export function createStaffAccountsAuthStore(
           return payload;
         }
       } catch (err) {
-        console.error('[StaffAccountsAuthStore] Failed reading store, rebuilding seeds:', err);
+        console.error('[StaffAccountsAuthStore] Failed reading store, recreating empty store:', err);
       }
     }
 
@@ -673,7 +581,7 @@ export function createStaffAccountsAuthStore(
               id: `addr-${newId}`,
               userId: newId,
               title: isRider ? 'ডেলিভারি সার্ভিস এরিয়া' : 'ডিলার আউটলেট',
-              userType: isRider ? 'delivery_rider' : 'vendor',
+              userType: isRider ? 'delivery_rider' : 'seller',
               division: syncedZone.mandatoryAddress.division || (params.division || 'ঢাকা').trim(),
               district: syncedZone.mandatoryAddress.district || (params.district || 'ঢাকা').trim(),
               upazila: syncedZone.mandatoryAddress.upazila || (params.upazila || 'মিরপুর').trim()
@@ -682,7 +590,7 @@ export function createStaffAccountsAuthStore(
               id: `addr-${newId}`,
               userId: newId,
               title: isRider ? 'ডেলিভারি সার্ভিস এরিয়া' : 'ডিলার আউটলেট',
-              userType: isRider ? 'delivery_rider' : 'vendor',
+              userType: isRider ? 'delivery_rider' : 'seller',
               division: (params.division || 'ঢাকা').trim(),
               district: (params.district || 'ঢাকা').trim(),
               upazila: (params.upazila || 'মিরপুর').trim(),
@@ -703,8 +611,8 @@ export function createStaffAccountsAuthStore(
           email,
           mobileNumber,
           roleGroup: params.roleGroup,
-          primaryRole: isRider ? 'delivery_rider' : 'dealer',
-          roles: isRider ? ['delivery_rider'] : ['dealer', 'vendor'],
+          primaryRole: isRider ? 'delivery_rider' : 'seller',
+          roles: isRider ? ['delivery_rider'] : ['seller'],
           accountStatus: 'active',
           mustChangePassword: Boolean(params.forceChangeOnNextLogin ?? true),
           passwordSetBySuperAdmin: true,
@@ -772,6 +680,8 @@ export function createStaffAccountsAuthStore(
       zoneId?: string;
       zoneName?: string;
       address?: Partial<ServiceAddress>;
+      primaryRole?: UserRole;
+      roles?: UserRole[];
       actorId: string;
       actorName: string;
     }): Promise<{
@@ -838,6 +748,31 @@ export function createStaffAccountsAuthStore(
           return { success: false, statusCode: 400, message: syncedZone.error };
         }
 
+        if (params.primaryRole !== undefined && !isApprovedRole(params.primaryRole)) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: `অবৈধ রোল '${params.primaryRole}'। শুধুমাত্র অনুমোদিত ১২টি রোল গ্রহণযোগ্য।`
+          };
+        }
+        if (Array.isArray(params.roles) && params.roles.some((r) => !isApprovedRole(r))) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: 'অবৈধ রোল তালিকা! শুধুমাত্র অনুমোদিত ১২টি রোল গ্রহণযোগ্য।'
+          };
+        }
+
+        const nextPrimaryRole = params.primaryRole
+          ? normalizeUserRole(params.primaryRole)
+          : target.primaryRole;
+        const nextRoles =
+          Array.isArray(params.roles) && params.roles.length > 0
+            ? normalizeRoleList(params.roles, nextPrimaryRole)
+            : params.primaryRole
+            ? normalizeRoleList(target.roles, nextPrimaryRole)
+            : target.roles;
+
         const updated: StoredStaffAccountRecord = {
           ...target,
           // Internal IDs (id, permanentMemberId, aponUniqueId, createdAt) NEVER change
@@ -861,6 +796,8 @@ export function createStaffAccountsAuthStore(
             params.mustChangePassword !== undefined
               ? Boolean(params.mustChangePassword)
               : target.mustChangePassword,
+          primaryRole: nextPrimaryRole,
+          roles: nextRoles,
           vehicleType:
             params.vehicleType !== undefined ? String(params.vehicleType).trim() : target.vehicleType,
           vehicleRegNumber:
@@ -1503,6 +1440,131 @@ export function createStaffAccountsAuthStore(
         }
       }
       return null;
+    },
+
+    resetPasswordFlexibleBySuperAdmin: async (params: {
+      accountId: string;
+      newPassword: string;
+      forceChangeOnNextLogin?: boolean;
+      actorId: string;
+      actorName: string;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      account?: ManagedStaffAccount;
+    }> => {
+      return runWithLock(() => {
+        const cleanId = (params.accountId || '').trim().toLowerCase();
+        const payload = loadStore();
+        const idx = payload.accounts.findIndex(
+          (a) =>
+            a.id.toLowerCase() === cleanId ||
+            a.permanentMemberId.toLowerCase() === cleanId ||
+            a.aponUniqueId.toLowerCase() === cleanId ||
+            a.username.toLowerCase() === cleanId
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'স্টাফ অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' };
+        }
+        const cleanNew = String(params.newPassword || '').trim();
+        if (cleanNew.length < 6) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!'
+          };
+        }
+        const target = payload.accounts[idx];
+        const nowIso = new Date().toISOString();
+        const updated: StoredStaffAccountRecord = {
+          ...target,
+          passwordHash: scryptHashPassword(cleanNew),
+          passwordSetBySuperAdmin: true,
+          mustChangePassword: Boolean(params.forceChangeOnNextLogin ?? false),
+          lastPasswordResetAt: nowIso,
+          updatedAt: nowIso
+        };
+        payload.accounts[idx] = updated;
+        appendAuditLog(payload, {
+          superAdminId: params.actorId,
+          superAdminName: params.actorName,
+          targetAccountId: updated.id,
+          targetUsername: updated.username,
+          targetRole: updated.primaryRole,
+          actionType: updated.roleGroup === 'rider' ? 'RIDER_PASSWORD_RESET' : 'DEALER_PASSWORD_RESET',
+          changedFields: ['passwordHash', 'mustChangePassword', 'lastPasswordResetAt'],
+          details: `Super Admin updated password for ${updated.primaryRole} '${updated.username}' (${updated.permanentMemberId}).`
+        });
+        writeAtomicSync(payload);
+        cached = payload;
+        return {
+          success: true,
+          statusCode: 200,
+          message: `অ্যাকাউন্ট '${updated.fullName}' এর পাসওয়ার্ড স্থায়ীভাবে আপডেট করা হয়েছে।`,
+          account: sanitizeStaffAccount(updated)
+        };
+      });
+    },
+
+    deleteBySuperAdmin: async (targetId: string): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+    }> => {
+      return runWithLock(() => {
+        const clean = (targetId || '').trim().toLowerCase();
+        const payload = loadStore();
+        const idx = payload.accounts.findIndex(
+          (a) =>
+            a.id.toLowerCase() === clean ||
+            a.permanentMemberId.toLowerCase() === clean ||
+            a.aponUniqueId.toLowerCase() === clean ||
+            a.username.toLowerCase() === clean
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'স্টাফ অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' };
+        }
+        const target = payload.accounts[idx];
+        payload.accounts = payload.accounts.filter((_, i) => i !== idx);
+        writeAtomicSync(payload);
+        cached = payload;
+        return {
+          success: true,
+          statusCode: 200,
+          message: `অ্যাকাউন্ট '${target.fullName}' (${target.id}) ডাটাবেস থেকে মুছে ফেলা হয়েছে।`
+        };
+      });
+    },
+
+    purgeConfirmedDemoStaff: async (protectIds?: Set<string>): Promise<{
+      removedIds: string[];
+      skippedIds: string[];
+    }> => {
+      return runWithLock(() => {
+        const payload = loadStore();
+        const removedIds: string[] = [];
+        const skippedIds: string[] = [];
+        const nextAccounts: StoredStaffAccountRecord[] = [];
+        for (const acc of payload.accounts) {
+          if (CONFIRMED_DEMO_STAFF_IDS.has(acc.id)) {
+            if (protectIds && protectIds.has(acc.id)) {
+              skippedIds.push(acc.id);
+              nextAccounts.push(acc);
+            } else {
+              removedIds.push(acc.id);
+            }
+          } else {
+            nextAccounts.push(acc);
+          }
+        }
+        if (removedIds.length > 0) {
+          payload.accounts = nextAccounts;
+          writeAtomicSync(payload);
+          cached = payload;
+        }
+        return { removedIds, skippedIds };
+      });
     }
   };
 }

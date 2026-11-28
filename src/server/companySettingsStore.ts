@@ -53,7 +53,7 @@ function buildDefaultCompanySettings(): SystemSettings {
     officialPhone: '',
     companyAddress: '',
     websiteUrl: '',
-    companyLogoUrl: '/apon-bazar-logo.png',
+    companyLogoUrl: '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png',
     invoiceDisplayInfo: '',
     emailSenderName: 'APON BAZAR',
     emailSenderEmail: '',
@@ -118,9 +118,15 @@ export function createCompanySettingsStore(customStorePath?: string) {
         const raw = fs.readFileSync(storePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<SystemSettings>;
         if (parsed && typeof parsed === 'object') {
+          const rawLogo = (parsed.companyLogoUrl || '').trim();
+          const resolvedLogo =
+            !rawLogo || rawLogo === '/apon-bazar-logo.png' || rawLogo === '/logo.png'
+              ? defaults.companyLogoUrl
+              : rawLogo;
           cached = {
             ...defaults,
             ...parsed,
+            companyLogoUrl: resolvedLogo,
             companyName: (parsed.companyName || defaults.companyName).trim(),
             companyNameBn: (parsed.companyNameBn || defaults.companyNameBn || 'আপন বাজার').trim()
           };
@@ -227,7 +233,7 @@ export function createCompanySettingsStore(customStorePath?: string) {
         const nextLogoUrl =
           input.companyLogoUrl !== undefined
             ? String(input.companyLogoUrl || '').trim()
-            : current.companyLogoUrl || '/apon-bazar-logo.png';
+            : current.companyLogoUrl || '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png';
         if (nextLogoUrl && !isValidHttpUrlOrPath(nextLogoUrl)) {
           return {
             success: false,
@@ -287,7 +293,7 @@ export function createCompanySettingsStore(customStorePath?: string) {
               ? String(input.companyAddress || '').trim()
               : current.companyAddress || '',
           websiteUrl: nextWebsiteUrl,
-          companyLogoUrl: nextLogoUrl || '/apon-bazar-logo.png',
+          companyLogoUrl: nextLogoUrl || '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png',
           invoiceDisplayInfo:
             input.invoiceDisplayInfo !== undefined
               ? String(input.invoiceDisplayInfo || '').trim()

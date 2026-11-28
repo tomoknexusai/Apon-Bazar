@@ -7,6 +7,7 @@ import { useECommerce } from '../../context/ECommerceContext';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { Product, ProductVariant, OrderChannel } from '../../types';
+import { normalizeUserRole } from '../../lib/rbac';
 
 // Sub-Components
 import { BazarSadaiBannerCarousel } from './BazarSadaiBannerCarousel';
@@ -24,6 +25,7 @@ import { VendorProductFormModal } from './VendorProductFormModal';
 import { MultiChannelOrderModal } from './MultiChannelOrderModal';
 import { NetworkMemberProfileModal } from '../profile/NetworkMemberProfileModal';
 import { CustomerAuthModal } from '../auth/CustomerAuthModal';
+import { DeliveryRiderAdBanner } from './DeliveryRiderAdBanner';
 
 import {
   Sparkles,
@@ -273,11 +275,13 @@ export const ECommerceStorefront: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const normalizedStoreRole = normalizeUserRole(currentUser?.primaryRole);
   const isVendorOrAdmin =
-    currentUser?.primaryRole === 'super_admin' ||
-    currentUser?.primaryRole === 'admin' ||
-    currentUser?.primaryRole === 'vendor' ||
-    currentUser?.primaryRole === 'dealer';
+    normalizedStoreRole === 'super_admin' ||
+    normalizedStoreRole === 'divisional_admin' ||
+    normalizedStoreRole === 'district_admin' ||
+    normalizedStoreRole === 'upazila_admin' ||
+    normalizedStoreRole === 'seller';
 
   return (
     <div id="aponbazar-storefront-root" className="space-y-3 sm:space-y-4 pb-20 text-neutral-900 dark:text-neutral-100 min-h-screen">
@@ -315,6 +319,9 @@ export const ECommerceStorefront: React.FC = () => {
             />
           </div>
         )}
+
+        {/* Delivery Rider Recruitment Advertisement */}
+        <DeliveryRiderAdBanner />
 
         {/* 5. Main Catalog Product Grid & Filter Bar */}
         <section id="aponbazar-main-catalog-section" className="space-y-3">

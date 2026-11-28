@@ -28,10 +28,12 @@ import {
   resolveUserHighestRole,
   isImmutableSuperAdmin
 } from './lib/rbac';
+import { getRoleFromPathname, isStorefrontActiveView } from './lib/routing';
 import { UserRole } from './types';
 import { GlobalErrorBoundary } from './components/common/GlobalErrorBoundary';
 
 // Independent Role Dashboards
+import { ManagingDirectorDashboard } from './components/dashboards/ManagingDirectorDashboard';
 import { SuperAdminDashboard } from './components/dashboards/SuperAdminDashboard';
 import { FinanceDashboard } from './components/dashboards/FinanceDashboard';
 import { AdminDashboard } from './components/dashboards/AdminDashboard';
@@ -135,136 +137,7 @@ const ToastContainer: React.FC = () => {
   );
 };
 
-const getRoleFromPathname = (pathname: string): UserRole | null => {
-  if (!pathname) return null;
-  const cleanPath = pathname.toLowerCase().replace(/\/+$/, '');
-
-  // Founder paths
-  if (
-    cleanPath === '/founder' ||
-    cleanPath === '/founder/dashboard' ||
-    cleanPath === '/founder-dashboard'
-  ) {
-    return 'founder';
-  }
-
-  // Super Admin paths
-  if (
-    cleanPath === '/super-admin' ||
-    cleanPath === '/super-admin/dashboard' ||
-    cleanPath === '/super_admin' ||
-    cleanPath === '/super_admin/dashboard' ||
-    cleanPath === '/superadmin' ||
-    cleanPath === '/superadmin/dashboard'
-  ) {
-    return 'super_admin';
-  }
-
-  // Finance & Accounts / Account Officer paths
-  if (
-    cleanPath === '/finance' ||
-    cleanPath === '/finance/dashboard' ||
-    cleanPath === '/finance-dashboard' ||
-    cleanPath === '/accounts' ||
-    cleanPath === '/accounts/dashboard' ||
-    cleanPath === '/account-officer' ||
-    cleanPath === '/account-officer/dashboard'
-  ) {
-    return 'finance';
-  }
-
-  // HR paths
-  if (
-    cleanPath === '/hr' ||
-    cleanPath === '/hr/dashboard'
-  ) {
-    return 'hr';
-  }
-
-  // Admin paths
-  if (
-    cleanPath === '/admin' ||
-    cleanPath === '/admin/dashboard'
-  ) {
-    return 'admin';
-  }
-
-  // Customer paths
-  if (
-    cleanPath === '/customer' ||
-    cleanPath === '/customer/dashboard' ||
-    cleanPath === '/account' ||
-    cleanPath === '/account/dashboard'
-  ) {
-    return 'customer';
-  }
-
-  // Dealer paths
-  if (
-    cleanPath === '/dealer' ||
-    cleanPath === '/dealer/dashboard'
-  ) {
-    return 'dealer';
-  }
-
-  // Vendor / Shop paths
-  if (
-    cleanPath === '/vendor' ||
-    cleanPath === '/vendor/dashboard' ||
-    cleanPath === '/shop' ||
-    cleanPath === '/shop/dashboard'
-  ) {
-    return 'vendor';
-  }
-
-  // Operations Partner paths
-  if (
-    cleanPath === '/operations' ||
-    cleanPath === '/operations/dashboard' ||
-    cleanPath === '/operations-partner' ||
-    cleanPath === '/operations-partner/dashboard' ||
-    cleanPath === '/operations_partner' ||
-    cleanPath === '/operations_partner/dashboard' ||
-    cleanPath === '/operations-officer' ||
-    cleanPath === '/operations-officer/dashboard' ||
-    cleanPath === '/partner' ||
-    cleanPath === '/partner/dashboard'
-  ) {
-    return 'operations_partner';
-  }
-
-  // Delivery Rider / Delivery Man paths
-  if (
-    cleanPath === '/delivery' ||
-    cleanPath === '/delivery/dashboard' ||
-    cleanPath === '/delivery-man' ||
-    cleanPath === '/delivery-man/dashboard' ||
-    cleanPath === '/delivery_man' ||
-    cleanPath === '/delivery_man/dashboard' ||
-    cleanPath === '/delivery-rider' ||
-    cleanPath === '/delivery-rider/dashboard' ||
-    cleanPath === '/delivery_rider' ||
-    cleanPath === '/delivery_rider/dashboard' ||
-    cleanPath === '/rider' ||
-    cleanPath === '/rider/dashboard'
-  ) {
-    return 'delivery_rider';
-  }
-
-  // Network Member paths
-  if (
-    cleanPath === '/network' ||
-    cleanPath === '/network/dashboard' ||
-    cleanPath === '/network-member' ||
-    cleanPath === '/network-member/dashboard' ||
-    cleanPath === '/network_member' ||
-    cleanPath === '/network_member/dashboard'
-  ) {
-    return 'network_member';
-  }
-
-  return null;
-};
+// URL pathname to approved UserRole mapping is centralized in src/lib/routing.ts
 
 const MainContent: React.FC = () => {
   const { currentUser, activeRole, setActiveRole, isLoggedIn, systemSettings, impersonatedUser, exitImpersonation } = useAuth();
@@ -367,12 +240,33 @@ const MainContent: React.FC = () => {
       );
 
       if (isSuperAdminUser) {
-        const isExplicitDealerUrl = cleanPath.startsWith('/dealer') || cleanPath.startsWith('/vendor') || cleanPath.startsWith('/shop');
-        if (!isExplicitDealerUrl && (activeRole === 'dealer' || activeRole === 'vendor' || activeRole === 'vendor_dealer_shop')) {
+        const isExplicitSellerUrl =
+          cleanPath.startsWith('/seller') ||
+          cleanPath.startsWith('/dealer') ||
+          cleanPath.startsWith('/vendor') ||
+          cleanPath.startsWith('/shop');
+        if (!isExplicitSellerUrl && normalizeUserRole(activeRole) === 'seller') {
           setActiveRole('super_admin');
           setUrlAttemptedRole(null);
           return;
         }
+      }
+
+      // Managing Director protection: Never route MD into Customer Dashboard unless explicitly browsing `/customer*`
+      const isManagingDirectorUser = Boolean(
+        currentUser && (
+          normalizeUserRole(currentUser.primaryRole) === 'managing_director' ||
+          currentUser.roles?.map((r) => normalizeUserRole(r)).includes('managing_director')
+        )
+      );
+
+      if (isManagingDirectorUser && normalizeUserRole(activeRole) === 'customer') {
+        setActiveRole('managing_director');
+        setUrlAttemptedRole(null);
+        if (typeof window !== 'undefined' && (!cleanPath || cleanPath === '/' || cleanPath === '/dashboard')) {
+          window.history.replaceState({}, document.title, getDashboardPathForRole('managing_director'));
+        }
+        return;
       }
 
       if (targetRoleFromUrl) {
@@ -434,38 +328,29 @@ const MainContent: React.FC = () => {
       );
     }
 
-    switch (activeRole) {
-      case 'founder':
+    const normalizedActiveRole = normalizeUserRole(activeRole);
+    switch (normalizedActiveRole) {
+      case 'managing_director':
+        return <ManagingDirectorDashboard />;
       case 'super_admin':
         return <SuperAdminDashboard />;
       case 'account_officer':
-      case 'finance':
-      case 'finance_officer':
         return <FinanceDashboard />;
-      case 'admin':
+      case 'divisional_admin':
       case 'district_admin':
-      case 'hr':
-        return <AdminDashboard />;
-      case 'customer':
-        return isLoggedIn ? <CustomerDashboard /> : <ECommerceStorefront />;
-      case 'customer_networker':
-        if (!isLoggedIn) return <ECommerceStorefront />;
-        return currentUser?.isNetworkActive ? <NetworkMemberDashboard /> : <CustomerDashboard />;
-      case 'network_member':
-        return <NetworkMemberDashboard />;
-      case 'vendor_dealer_shop':
-      case 'dealer':
-      case 'vendor':
-        return <VendorDashboard />;
-      case 'operations_officer':
-      case 'operations_partner':
+      case 'hr_officer':
+        return <AdminDashboard scopedRole={normalizedActiveRole} />;
+      case 'upazila_admin':
         return <OperationsPartnerDashboard />;
-      case 'rider':
       case 'delivery_rider':
-      case 'delivery_man':
         return <DeliveryRiderDashboard />;
+      case 'seller':
+        return <VendorDashboard />;
+      case 'networker':
+        return <NetworkMemberDashboard />;
+      case 'customer':
       default:
-        return <ECommerceStorefront />;
+        return isLoggedIn ? <CustomerDashboard /> : <ECommerceStorefront />;
     }
   };
 
@@ -482,7 +367,7 @@ const MainContent: React.FC = () => {
 
   const pageKey = (urlAttemptedRole ? `403_${urlAttemptedRole}` : '') || (isLoggedIn ? `${activeRole}_user` : 'storefront_public');
 
-  const isStorefront = !isLoggedIn || activeRole === 'customer';
+  const isStorefront = isStorefrontActiveView(isLoggedIn, activeRole);
 
   return (
     <div className={`min-h-screen flex flex-col ${getPageBackgroundStyle()} text-neutral-900 dark:text-neutral-100 transition-colors duration-200 relative overflow-x-clip`}>

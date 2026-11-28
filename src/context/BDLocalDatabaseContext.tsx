@@ -99,8 +99,8 @@ const generateInitialSeedAuditLogs = (): MarketAuditLog[] => [
     marketNameBn: 'সাহেব বাজার কাঁচাবাজার',
     marketNameEn: 'Saheb Bazar Kitchen Market',
     action: 'ADD',
-    actorName: 'অ্যাডমিন ইউজার',
-    actorRole: 'admin',
+    actorName: 'জেলা অ্যাডমিন',
+    actorRole: 'district_admin',
     details: 'নতুন কাঁচাবাজার ডাটাবেজে অন্তর্ভুক্ত করা হয়েছে (ওয়ার্ড ০১)',
     ward: 'ওয়ার্ড ০১',
     unionName: 'সাহেব বাজার',
@@ -112,8 +112,8 @@ const generateInitialSeedAuditLogs = (): MarketAuditLog[] => [
     marketNameBn: 'নিউ মার্কেট শপিং মল',
     marketNameEn: 'New Market Shopping Mall',
     action: 'EDIT',
-    actorName: 'অপারেশন পার্টনার',
-    actorRole: 'operations_partner',
+    actorName: 'উপজেলা অ্যাডমিন / অপারেশনাল অফিসার',
+    actorRole: 'upazila_admin',
     details: 'মার্কেটের ধরন ও গুগল ম্যাপস লোকেশন লিংক হালনাগাদ করা হয়েছে',
     ward: 'ওয়ার্ড ০১',
     unionName: 'সাহেব বাজার',
@@ -134,7 +134,7 @@ const generateInitialSeedMarkets = (): MarketItem[] => [
     ward: 'ওয়ার্ড ০১',
     googleMapsUrl: 'https://maps.google.com/?q=24.368,88.601',
     status: 'Active',
-    addedByRole: 'admin',
+    addedByRole: 'district_admin',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   },
@@ -150,7 +150,7 @@ const generateInitialSeedMarkets = (): MarketItem[] => [
     ward: 'ওয়ার্ড ০১',
     googleMapsUrl: 'https://maps.google.com/?q=24.369,88.602',
     status: 'Active',
-    addedByRole: 'admin',
+    addedByRole: 'district_admin',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   },
@@ -166,7 +166,7 @@ const generateInitialSeedMarkets = (): MarketItem[] => [
     ward: 'ওয়ার্ড ০১',
     googleMapsUrl: 'https://maps.google.com/?q=23.746,90.375',
     status: 'Active',
-    addedByRole: 'admin',
+    addedByRole: 'district_admin',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   },
@@ -182,7 +182,7 @@ const generateInitialSeedMarkets = (): MarketItem[] => [
     ward: 'ওয়ার্ড ০১',
     googleMapsUrl: 'https://maps.google.com/?q=23.747,90.376',
     status: 'Active',
-    addedByRole: 'admin',
+    addedByRole: 'district_admin',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   }
@@ -400,8 +400,8 @@ export const BDLocalDatabaseProvider: React.FC<{ children: React.ReactNode }> = 
     setMarkets((prev) => [newMarket, ...prev]);
 
     // Record Audit Log
-    const actorName = actorInfo?.name || marketData.addedByUserName || 'System Admin';
-    const actorRole = actorInfo?.role || marketData.addedByRole || 'admin';
+    const actorName = actorInfo?.name || marketData.addedByUserName || 'Super Admin';
+    const actorRole = actorInfo?.role || marketData.addedByRole || 'super_admin';
     const logEntry: MarketAuditLog = {
       id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       marketId: newMarket.id,
@@ -440,8 +440,8 @@ export const BDLocalDatabaseProvider: React.FC<{ children: React.ReactNode }> = 
 
     if (updatedItem) {
       const item = updatedItem as MarketItem;
-      const actorName = actorInfo?.name || 'System Admin';
-      const actorRole = actorInfo?.role || 'admin';
+      const actorName = actorInfo?.name || 'Super Admin';
+      const actorRole = actorInfo?.role || 'super_admin';
       const logEntry: MarketAuditLog = {
         id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         marketId: id,
@@ -465,8 +465,8 @@ export const BDLocalDatabaseProvider: React.FC<{ children: React.ReactNode }> = 
 
     if (target) {
       const now = new Date().toISOString();
-      const actorName = actorInfo?.name || 'System Admin';
-      const actorRole = actorInfo?.role || 'admin';
+      const actorName = actorInfo?.name || 'Super Admin';
+      const actorRole = actorInfo?.role || 'super_admin';
       const logEntry: MarketAuditLog = {
         id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         marketId: id,
@@ -530,7 +530,7 @@ export const BDLocalDatabaseProvider: React.FC<{ children: React.ReactNode }> = 
         ward: normWard,
         googleMapsUrl: `https://maps.google.com/?q=${encodeURIComponent(`${normUni} ${normWard} Daily Market`)}`,
         status: 'Active',
-        addedByRole: 'admin',
+        addedByRole: 'district_admin',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       },
@@ -546,7 +546,7 @@ export const BDLocalDatabaseProvider: React.FC<{ children: React.ReactNode }> = 
         ward: normWard,
         googleMapsUrl: `https://maps.google.com/?q=${encodeURIComponent(`${normUni} ${normWard} Shopping Center`)}`,
         status: 'Active',
-        addedByRole: 'admin',
+        addedByRole: 'district_admin',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       },
@@ -562,7 +562,7 @@ export const BDLocalDatabaseProvider: React.FC<{ children: React.ReactNode }> = 
         ward: normWard,
         googleMapsUrl: `https://maps.google.com/?q=${encodeURIComponent(`${normUni} ${normWard} Wholesale Market`)}`,
         status: 'Active',
-        addedByRole: 'admin',
+        addedByRole: 'district_admin',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       },
@@ -578,7 +578,7 @@ export const BDLocalDatabaseProvider: React.FC<{ children: React.ReactNode }> = 
         ward: normWard,
         googleMapsUrl: `https://maps.google.com/?q=${encodeURIComponent(`${normUni} ${normWard} Super Shop`)}`,
         status: 'Active',
-        addedByRole: 'admin',
+        addedByRole: 'district_admin',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       }

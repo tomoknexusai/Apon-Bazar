@@ -11,6 +11,7 @@ import { formatPV } from '../../lib/ecommerce-data';
 import { calculatePaymentCharge, formatPrice } from '../../lib/pricing';
 import { InvoiceViewerModal } from '../common/InvoiceViewerModal';
 import { downloadInvoicePDF } from '../../lib/invoicePdfGenerator';
+import { normalizeUserRole } from '../../lib/rbac';
 import {
   X,
   Truck,
@@ -42,11 +43,12 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
   onClose,
   targetOrderId
 }) => {
-  const { orders, createSupportTicket } = useECommerce();
+  const { orders, createSupportTicket, respondToAdditionalDeliveryCharge } = useECommerce();
   const { currentUser } = useAuth();
 
   const userOrders = orders.filter((o) => {
-    if (!currentUser || currentUser.primaryRole === 'super_admin' || currentUser.primaryRole === 'admin') return true;
+    const nr = normalizeUserRole(currentUser?.primaryRole);
+    if (!currentUser || nr === 'super_admin' || nr === 'divisional_admin' || nr === 'district_admin') return true;
     if (o.userId === currentUser.id) return true;
     if (currentUser.mobileNumber && o.customerPhone) {
       const uNorm = normalizeBDMobileNumber(currentUser.mobileNumber);
@@ -64,6 +66,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
   const [supportMsg, setSupportMsg] = useState('');
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [isInvoiceOpen, setIsInvoiceOpen] = useState(false);
+  const [consentResult, setConsentResult] = useState<{ success: boolean; message: string } | null>(null);
 
   if (!isOpen) return null;
 
@@ -75,7 +78,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
     switch (status) {
       case 'delivered':
         return (
-          <span className="px-3 py-1 bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-full text-xs font-black flex items-center gap-1">
+          <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-lg text-xs font-black flex items-center gap-1 whitespace-nowrap">
             <CheckCircle2 className="w-3.5 h-3.5" /> ডেলিভারি সম্পন্ন (Delivered)
           </span>
         );
@@ -83,20 +86,20 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
       case 'picked':
       case 'assigned':
         return (
-          <span className="px-3 py-1 bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-800 rounded-full text-xs font-black flex items-center gap-1">
+          <span className="px-2.5 py-1 bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-800 rounded-lg text-xs font-black flex items-center gap-1 whitespace-nowrap">
             <Truck className="w-3.5 h-3.5" /> ডেলিভারির পথে (In Transit)
           </span>
         );
       case 'packed':
       case 'confirmed':
         return (
-          <span className="px-3 py-1 bg-blue-100 text-blue-800 dark:bg-blue-950/80 dark:text-blue-300 border border-blue-300 dark:border-blue-800 rounded-full text-xs font-black flex items-center gap-1">
+          <span className="px-2.5 py-1 bg-blue-100 text-blue-800 dark:bg-blue-950/80 dark:text-blue-300 border border-blue-300 dark:border-blue-800 rounded-lg text-xs font-black flex items-center gap-1 whitespace-nowrap">
             <Package className="w-3.5 h-3.5" /> কনফার্মড ও প্রসেসিং (Confirmed)
           </span>
         );
       default:
         return (
-          <span className="px-3 py-1 bg-indigo-100 text-indigo-800 dark:bg-indigo-950/80 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800 rounded-full text-xs font-black flex items-center gap-1">
+          <span className="px-2.5 py-1 bg-indigo-100 text-indigo-800 dark:bg-indigo-950/80 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800 rounded-lg text-xs font-black flex items-center gap-1 whitespace-nowrap">
             <Clock className="w-3.5 h-3.5" /> অর্ডারের অনুরোধ (Order Placed)
           </span>
         );
@@ -144,7 +147,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
   // ==========================================
   const rawItems = activeOrder?.items || [];
 
-  const sellingTotal = activeOrder?.subtotal || rawItems.reduce((acc, item) => {
+  const sellingTotal = activeOrder?.subtotal ?? rawItems.reduce((acc, item) => {
     return acc + (item.totalPrice || (item.unitPrice * (item.quantity || 1)));
   }, 0);
 
@@ -154,16 +157,17 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
     return acc + (itemMrp * qty);
   }, 0);
 
-  const totalPv = activeOrder?.pvEarned || rawItems.reduce((sum, item) => sum + ((item.product?.pvValue || 0) * (item.quantity || 1)), 0);
+  const totalPv = activeOrder?.pvEarned ?? rawItems.reduce((sum, item) => sum + ((item.product?.pvValue || 0) * (item.quantity || 1)), 0);
   const couponDiscount = activeOrder?.couponDiscount || 0;
-  const deliveryCharge = activeOrder?.shippingCharge ?? 60;
-  const vatTax = activeOrder?.tax ?? Math.round(mrpTotal * 0.05);
-  
-  const subtotalForCharge = sellingTotal + deliveryCharge + vatTax;
+  const deliveryCharge = activeOrder?.shippingCharge ?? 50;
+  const vatTax = activeOrder?.tax ?? activeOrder?.totalVatTax ?? 0;
+  const hasExcludedVat = activeOrder?.taxMode === 'excluded';
+
+  const subtotalForCharge = sellingTotal + deliveryCharge + (hasExcludedVat ? vatTax : 0);
   const payResult = calculatePaymentCharge(subtotalForCharge, activeOrder?.paymentMethod);
   const paymentCharge = activeOrder?.paymentCharge ?? payResult.charge;
 
-  const totalPayable = activeOrder?.grandTotal || Number((subtotalForCharge + paymentCharge - couponDiscount).toFixed(2));
+  const totalPayable = activeOrder?.grandTotal ?? Number((subtotalForCharge + paymentCharge - couponDiscount).toFixed(2));
 
   const handleSupportSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -280,15 +284,64 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
 
               </div>
 
-              {/* Delivery Address */}
-              <div className="pt-2 border-t border-neutral-200 dark:border-neutral-700/80 flex items-start gap-2 text-xs text-neutral-700 dark:text-neutral-300">
-                <MapPin className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
-                <div>
-                  <strong className="text-neutral-900 dark:text-white">ডেলিভারি ঠিকানা:</strong>{' '}
-                  {activeOrder.shippingAddress?.fullServiceAddress || 'ঢাকা, বাংলাদেশ'}
+              {/* Delivery Address & Category */}
+              <div className="pt-2 border-t border-neutral-200 dark:border-neutral-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-neutral-700 dark:text-neutral-300">
+                <div className="flex items-start gap-2">
+                  <MapPin className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="text-neutral-900 dark:text-white">ডেলিভারি ঠিকানা:</strong>{' '}
+                    {activeOrder.shippingAddress?.fullServiceAddress || 'ঢাকা, বাংলাদেশ'}
+                  </div>
                 </div>
+                <span className="font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400 shrink-0">
+                  {(activeOrder.deliveryCategory || activeOrder.deliverySnapshot?.deliveryCategory) === 'OUT_OF_ZONE'
+                    ? 'Out-of-Zone'
+                    : 'Within-Zone'}
+                  {activeOrder.deliverySnapshot?.distanceKm ? ` · ${activeOrder.deliverySnapshot.distanceKm} km` : ''}
+                </span>
               </div>
             </div>
+
+            {/* Out-of-Zone Extra Delivery Charge Consent Section */}
+            {activeOrder.outOfZoneDeliveryRequest?.status === 'approved_pending_customer_consent' && (
+              <div className="p-4 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-2xl space-y-3 text-xs">
+                <div className="font-bold text-amber-950 dark:text-amber-200 text-sm">
+                  অতিরিক্ত ডেলিভারি চার্জ সম্মতি প্রয়োজন (Out-of-Zone Fallback Rider)
+                </div>
+                <p className="text-amber-800 dark:text-amber-300 leading-relaxed tabular-nums">
+                  আপনার জোনে ফ্রি রাইডার না থাকায় অপারেশন অফিসার বিকল্প জোন ({activeOrder.outOfZoneDeliveryRequest.candidateRiderZoneName}) থেকে রাইডার <strong>{activeOrder.outOfZoneDeliveryRequest.candidateRiderName}</strong> কে অনুমোদন করেছেন।
+                  স্ট্যান্ডার্ড Within-Zone চার্জ <strong>৳{activeOrder.outOfZoneDeliveryRequest.standardWithinZoneCharge}</strong> থেকে Out-of-Zone চার্জ <strong>৳{activeOrder.outOfZoneDeliveryRequest.outOfZoneCharge}</strong> (অতিরিক্ত <strong>+৳{activeOrder.outOfZoneDeliveryRequest.additionalChargeAmount}</strong>)।
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = respondToAdditionalDeliveryCharge(activeOrder.id, true);
+                      setConsentResult({ success: res.success, message: res.message });
+                    }}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    অতিরিক্ত চার্জ অনুমোদন করুন (+৳{activeOrder.outOfZoneDeliveryRequest.additionalChargeAmount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = respondToAdditionalDeliveryCharge(activeOrder.id, false);
+                      setConsentResult({ success: res.success, message: res.message });
+                    }}
+                    className="px-4 py-2 bg-white dark:bg-neutral-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50 font-bold rounded-xl transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    সম্মতি বাতিল করুন
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {consentResult && (
+              <div className={`p-3 rounded-xl text-xs font-semibold border ${consentResult.success ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
+                {consentResult.message}
+              </div>
+            )}
 
             {/* SECTION 2: "অর্ডারের পণ্যসমূহ" (Ordered Products Section) */}
             <div className="space-y-3">

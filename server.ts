@@ -11,14 +11,46 @@ import { defaultBinaryTreeStore } from './src/server/binaryTreeStore';
 import { defaultCompanyAccountsAuthStore, type SanitizedCompanyAccount } from './src/server/companyAccountsAuthStore';
 import { defaultCustomerLedgerStore, evaluateEarnedRank, type PersistedCustomerAuthRecord } from './src/server/customerLedgerStore';
 import { defaultCompanySettingsStore } from './src/server/companySettingsStore';
-import { createStaffAccountsAuthStore } from './src/server/staffAccountsAuthStore';
 import {
   createGeneralUsersProfileStore,
+  CONFIRMED_DEMO_USER_IDS,
   FIXED_ROOT_SUPER_ADMIN_ID,
   normalizeBdMobileServer
 } from './src/server/generalUsersProfileStore';
+import { createStaffAccountsAuthStore, CONFIRMED_DEMO_STAFF_IDS } from './src/server/staffAccountsAuthStore';
+import { defaultDepartmentGovernanceStore } from './src/server/departmentGovernanceStore';
+import { SEVEN_DEPARTMENTS, getDefaultDepartmentForRole } from './src/lib/departments';
+import {
+  BD_DISTRICTS_TABLE,
+  BD_DIVISIONS_TABLE,
+  BD_UPAZILAS_TABLE
+} from './src/services/BangladeshAdministrativeDatabase';
 import { computeSubtreeLegStats, findBinaryTreeNodeById } from './src/lib/binaryBlankPositionEngine';
-import type { ManagedStaffAccount, UserProfile, UserRole } from './src/types';
+import {
+  APPROVED_ROLES,
+  canAccessExecutiveOverview,
+  hasResourcePermission,
+  isApprovedRole,
+  normalizeRoleList,
+  normalizeUserRole
+} from './src/lib/rbac';
+import {
+  findBDDivisionByIdOrName,
+  getRequiredTerritoryScopeForRole,
+  isTerritoryAdminRole,
+  resolveHighestTerritoryRole,
+  validateAdminTerritorySelection
+} from './src/lib/adminTerritory';
+import type {
+  AccountStatus,
+  DepartmentCode,
+  GovernanceResourceKey,
+  ManagedStaffAccount,
+  PermissionAction,
+  TerritoryAssignment,
+  UserProfile,
+  UserRole
+} from './src/types';
 
 // Lazy Gemini API Client (User-Agent header telemetry compliant)
 let geminiAiClient: GoogleGenAI | null = null;
@@ -182,6 +214,11 @@ const serverStaffAccountsAuthStore = createStaffAccountsAuthStore(undefined, {
 });
 
 function companyAccountToUserProfile(acc: SanitizedCompanyAccount): UserProfile {
+  const normPrimary = acc.companyId === 'AB-1000000001' ? 'super_admin' : normalizeUserRole(acc.primaryRole);
+  const normRoles =
+    acc.companyId === 'AB-1000000001'
+      ? normalizeRoleList(['super_admin', ...(acc.roles || [])], 'super_admin')
+      : normalizeRoleList(acc.roles, normPrimary);
   return {
     id: acc.userId,
     username: acc.username,
@@ -205,11 +242,12 @@ function companyAccountToUserProfile(acc: SanitizedCompanyAccount): UserProfile 
         ? 'right'
         : undefined,
     languagePreference: 'bn',
-    accountStatus: 'active',
+    accountStatus: acc.accountStatus || 'active',
     verificationStatus: 'verified',
     tomokTokenBalance: 0,
-    roles: acc.roles,
-    primaryRole: acc.primaryRole,
+    roles: normRoles,
+    primaryRole: normPrimary,
+    finalRole: normPrimary,
     isNetworkActive: true,
     mustChangePassword: acc.mustChangePassword,
     createdAt: acc.createdAt,
@@ -218,6 +256,8 @@ function companyAccountToUserProfile(acc: SanitizedCompanyAccount): UserProfile 
 }
 
 function staffAccountToUserProfile(acc: ManagedStaffAccount): UserProfile {
+  const normPrimary = normalizeUserRole(acc.primaryRole || (acc.roleGroup === 'rider' ? 'delivery_rider' : 'seller'));
+  const normRoles = normalizeRoleList(acc.roles, normPrimary);
   return {
     id: acc.id,
     username: acc.username,
@@ -234,8 +274,9 @@ function staffAccountToUserProfile(acc: ManagedStaffAccount): UserProfile {
     accountStatus: acc.accountStatus,
     verificationStatus: 'verified',
     tomokTokenBalance: 0,
-    roles: acc.roles,
-    primaryRole: acc.primaryRole,
+    roles: normRoles,
+    primaryRole: normPrimary,
+    finalRole: normPrimary,
     vehicleType: acc.vehicleType,
     vehicleRegNumber: acc.vehicleRegNumber,
     drivingLicenseNumber: acc.drivingLicenseNumber,
@@ -256,6 +297,8 @@ function staffAccountToUserProfile(acc: ManagedStaffAccount): UserProfile {
 function customerAccountToUserProfile(
   acc: Omit<PersistedCustomerAuthRecord, 'passwordHash'>
 ): UserProfile {
+  const normPrimary = normalizeUserRole(acc.primaryRole || 'customer');
+  const normRoles = normalizeRoleList(acc.roles, normPrimary);
   return {
     id: acc.userId,
     username: acc.username,
@@ -307,8 +350,9 @@ function customerAccountToUserProfile(
         : acc.accountStatus,
     verificationStatus: 'verified',
     tomokTokenBalance: 0,
-    roles: acc.roles,
-    primaryRole: acc.primaryRole,
+    roles: normRoles,
+    primaryRole: normPrimary,
+    finalRole: normPrimary,
     createdAt: acc.registeredAt,
     updatedAt: acc.updatedAt
   };
@@ -316,10 +360,60 @@ function customerAccountToUserProfile(
 
 function sanitizeOutgoingProfile(raw: any): UserProfile {
   const { passwordHash: _ph, password: _pw, ...rest } = raw || {};
-  return rest as UserProfile;
+  const primaryRole = normalizeUserRole(rest.primaryRole);
+  const roles = normalizeRoleList(rest.roles, primaryRole);
+  return {
+    ...rest,
+    primaryRole,
+    roles,
+    finalRole: primaryRole
+  } as UserProfile;
+}
+
+function applyTerritoryToProfile(
+  user: UserProfile,
+  stored: TerritoryAssignment | null
+): UserProfile {
+  const highestRole = resolveHighestTerritoryRole(user.primaryRole, user.roles);
+  const requiresTerritory = isTerritoryAdminRole(highestRole);
+
+  if (stored && stored.isActive) {
+    const scope = stored.scopeLevel;
+    return {
+      ...user,
+      divisionId: stored.divisionId,
+      districtId: scope === 'division' ? undefined : stored.districtId,
+      upazilaId: scope === 'upazila_zone' ? stored.upazilaId : undefined,
+      zoneId: scope === 'upazila_zone' ? (stored.zoneId || stored.upazilaId) : user.zoneId,
+      zoneName: scope === 'upazila_zone' ? (stored.zoneName || stored.upazilaName) : user.zoneName,
+      territoryAssignment: stored
+    };
+  }
+
+  if (requiresTerritory) {
+    return {
+      ...user,
+      territoryAssignment: null
+    };
+  }
+
+  return user;
 }
 
 async function resolveUnifiedUserProfile(idOrMemberId: string): Promise<{
+  store: 'company' | 'staff' | 'customer' | 'general' | 'binary';
+  user: UserProfile;
+} | null> {
+  const resolved = await _resolveUnifiedUserProfileCore(idOrMemberId);
+  if (!resolved) return null;
+  const stored = await defaultDepartmentGovernanceStore.getStoredUserTerritory(resolved.user.id);
+  return {
+    store: resolved.store,
+    user: applyTerritoryToProfile(resolved.user, stored)
+  };
+}
+
+async function _resolveUnifiedUserProfileCore(idOrMemberId: string): Promise<{
   store: 'company' | 'staff' | 'customer' | 'general' | 'binary';
   user: UserProfile;
 } | null> {
@@ -408,9 +502,10 @@ async function resolveUnifiedUserProfile(idOrMemberId: string): Promise<{
         tomokTokenBalance: 0,
         roles:
           node.id === 'AB-1000000001'
-            ? ['super_admin', 'network_member', 'customer']
-            : ['network_member', 'customer'],
-        primaryRole: node.id === 'AB-1000000001' ? 'super_admin' : 'network_member',
+            ? ['super_admin', 'networker', 'customer']
+            : ['networker', 'customer'],
+        primaryRole: node.id === 'AB-1000000001' ? 'super_admin' : 'networker',
+        finalRole: node.id === 'AB-1000000001' ? 'super_admin' : 'networker',
         isNetworkActive: node.active !== false,
         createdAt: node.registeredAt || node.created_at || new Date().toISOString(),
         updatedAt: node.updated_at || new Date().toISOString()
@@ -422,18 +517,21 @@ async function resolveUnifiedUserProfile(idOrMemberId: string): Promise<{
 }
 
 async function listAllSanitizedUnifiedUsers(): Promise<UserProfile[]> {
-  const [genList, staffList, compList, custList] = await Promise.all([
+  const [genList, staffList, compList, custList, territoryMap] = await Promise.all([
     serverGeneralUsersProfileStore.listSanitized(),
     serverStaffAccountsAuthStore.listAllStaffSanitized(),
     defaultCompanyAccountsAuthStore.listAccountsSanitized(),
-    defaultCustomerLedgerStore.listCustomersSanitized()
+    defaultCustomerLedgerStore.listCustomersSanitized(),
+    defaultDepartmentGovernanceStore.getStoredTerritoryMap()
   ]);
 
   const byKey = new Map<string, UserProfile>();
   const addUnique = (u: UserProfile) => {
     const k = u.id.trim().toLowerCase();
     if (!byKey.has(k)) {
-      byKey.set(k, sanitizeOutgoingProfile(u));
+      const sanitized = sanitizeOutgoingProfile(u);
+      const stored = territoryMap.get(sanitized.id) ?? null;
+      byKey.set(k, applyTerritoryToProfile(sanitized, stored));
     }
   };
 
@@ -589,6 +687,199 @@ async function updateUnifiedUserProfile(params: {
     }
   }
 
+  const effectivePrimaryRole = params.allowAdminFields
+    ? normalizeUserRole(up.primaryRole || target.primaryRole)
+    : normalizeUserRole(target.primaryRole);
+  const effectiveRoles =
+    params.allowAdminFields && Array.isArray(up.roles) && up.roles.length > 0
+      ? normalizeRoleList(up.roles, effectivePrimaryRole)
+      : params.allowAdminFields && up.primaryRole
+      ? normalizeRoleList(target.roles, effectivePrimaryRole)
+      : normalizeRoleList(target.roles, effectivePrimaryRole);
+  const effectiveTerritoryRole = resolveHighestTerritoryRole(effectivePrimaryRole, effectiveRoles);
+  const requiredTerritoryScope = getRequiredTerritoryScopeForRole(effectiveTerritoryRole);
+
+  let validatedAdminTerritory: ReturnType<typeof validateAdminTerritorySelection> | null = null;
+  let shouldClearPreviousTerritory = false;
+
+  if (params.allowAdminFields) {
+    if (up.primaryRole !== undefined && !isApprovedRole(up.primaryRole)) {
+      return {
+        success: false,
+        statusCode: 400,
+        message: 'অননুমোদিত রোল নির্বাচন করা হয়েছে। অনুমোদিত ১২টি রোলের মধ্যে থেকে নির্বাচন করুন।'
+      };
+    }
+    if (Array.isArray(up.roles) && up.roles.some((r: unknown) => !isApprovedRole(r))) {
+      return {
+        success: false,
+        statusCode: 400,
+        message: 'অননুমোদিত রোল তালিকা গ্রহণযোগ্য নয়। কেবল অনুমোদিত ১২টি রোল ব্যবহার করুন।'
+      };
+    }
+
+    const explicitTerritoryKeys = [
+      'divisionId',
+      'divisionName',
+      'districtId',
+      'districtName',
+      'upazilaId',
+      'upazilaName',
+      'zoneId',
+      'zoneName',
+      'territoryAssignment'
+    ];
+    const hasExplicitTerritoryInput = explicitTerritoryKeys.some((k) => k in up);
+
+    if (requiredTerritoryScope) {
+      const taInput = up.territoryAssignment && typeof up.territoryAssignment === 'object' ? up.territoryAssignment : null;
+      const existingTa = target.territoryAssignment && target.territoryAssignment.isActive ? target.territoryAssignment : null;
+
+      const candidateDivisionId = hasExplicitTerritoryInput
+        ? (taInput?.divisionId ?? up.divisionId ?? null)
+        : (existingTa?.divisionId ?? target.divisionId ?? up.mandatoryAddress?.divisionId ?? target.mandatoryAddress?.division);
+      const candidateDivisionName = hasExplicitTerritoryInput
+        ? (taInput?.divisionName ?? up.divisionName ?? up.mandatoryAddress?.division ?? null)
+        : (existingTa?.divisionName ?? up.mandatoryAddress?.division ?? target.mandatoryAddress?.division);
+
+      const candidateDistrictId = hasExplicitTerritoryInput
+        ? (taInput?.districtId ?? up.districtId ?? null)
+        : (existingTa?.districtId ?? target.districtId ?? up.mandatoryAddress?.districtId ?? target.mandatoryAddress?.district);
+      const candidateDistrictName = hasExplicitTerritoryInput
+        ? (taInput?.districtName ?? up.districtName ?? up.mandatoryAddress?.district ?? null)
+        : (existingTa?.districtName ?? up.mandatoryAddress?.district ?? target.mandatoryAddress?.district);
+
+      const candidateUpazilaId = hasExplicitTerritoryInput
+        ? (taInput?.upazilaId ?? taInput?.zoneId ?? up.upazilaId ?? up.zoneId ?? null)
+        : (existingTa?.upazilaId ?? existingTa?.zoneId ?? target.upazilaId ?? target.zoneId ?? up.mandatoryAddress?.upazilaId ?? target.mandatoryAddress?.upazila);
+      const candidateUpazilaName = hasExplicitTerritoryInput
+        ? (taInput?.upazilaName ?? up.upazilaName ?? up.mandatoryAddress?.upazila ?? null)
+        : (existingTa?.upazilaName ?? up.mandatoryAddress?.upazila ?? target.mandatoryAddress?.upazila);
+      const candidateZoneName = hasExplicitTerritoryInput
+        ? (taInput?.zoneName ?? up.zoneName ?? null)
+        : (existingTa?.zoneName ?? target.zoneName);
+
+      validatedAdminTerritory = validateAdminTerritorySelection({
+        primaryRole: effectivePrimaryRole,
+        roles: effectiveRoles,
+        divisionId: candidateDivisionId,
+        divisionName: candidateDivisionName,
+        districtId: candidateDistrictId,
+        districtName: candidateDistrictName,
+        upazilaId: candidateUpazilaId,
+        upazilaName: candidateUpazilaName,
+        zoneId: candidateUpazilaId,
+        zoneName: candidateZoneName
+      });
+
+      if (!validatedAdminTerritory.valid) {
+        return {
+          success: false,
+          statusCode: validatedAdminTerritory.errorCode || 400,
+          message: validatedAdminTerritory.message || 'প্রশাসনিক এলাকার তথ্য সঠিক নয়।'
+        };
+      }
+
+      // Normalize geo fields into updates payload for clean store persistence
+      up.divisionId = validatedAdminTerritory.divisionId || '';
+      up.districtId =
+        requiredTerritoryScope === 'division' ? '' : (validatedAdminTerritory.districtId || '');
+      up.upazilaId =
+        requiredTerritoryScope === 'upazila_zone' ? (validatedAdminTerritory.upazilaId || '') : '';
+      up.zoneId =
+        requiredTerritoryScope === 'upazila_zone' ? (validatedAdminTerritory.zoneId || '') : '';
+      up.zoneName =
+        requiredTerritoryScope === 'upazila_zone' ? (validatedAdminTerritory.zoneName || '') : '';
+
+      const baseAddr = up.mandatoryAddress && typeof up.mandatoryAddress === 'object' ? { ...up.mandatoryAddress } : {};
+      up.mandatoryAddress = {
+        ...baseAddr,
+        division: validatedAdminTerritory.divisionName || baseAddr.division || '',
+        divisionId: validatedAdminTerritory.divisionId || '',
+        district:
+          requiredTerritoryScope === 'division'
+            ? ''
+            : (validatedAdminTerritory.districtName || baseAddr.district || ''),
+        districtId:
+          requiredTerritoryScope === 'division' ? '' : (validatedAdminTerritory.districtId || ''),
+        upazila:
+          requiredTerritoryScope === 'upazila_zone'
+            ? (validatedAdminTerritory.upazilaName || baseAddr.upazila || '')
+            : '',
+        upazilaId:
+          requiredTerritoryScope === 'upazila_zone' ? (validatedAdminTerritory.upazilaId || '') : '',
+        zoneId:
+          requiredTerritoryScope === 'upazila_zone' ? (validatedAdminTerritory.zoneId || '') : '',
+        zoneName:
+          requiredTerritoryScope === 'upazila_zone' ? (validatedAdminTerritory.zoneName || '') : ''
+      };
+    } else if (target.territoryAssignment?.isActive) {
+      shouldClearPreviousTerritory = true;
+      up.divisionId = '';
+      up.districtId = '';
+      up.upazilaId = '';
+      up.territoryAssignment = null;
+    }
+  }
+
+  const finalizeUpdatedUserTerritory = async (
+    baseUser: UserProfile
+  ): Promise<{ success: boolean; statusCode?: number; message?: string; user: UserProfile }> => {
+    let persistedTerritory: TerritoryAssignment | null = null;
+    if (params.allowAdminFields && validatedAdminTerritory?.valid && requiredTerritoryScope) {
+      const terrRes = await defaultDepartmentGovernanceStore.assignUserTerritory({
+        userId: baseUser.id,
+        roleCode: validatedAdminTerritory.roleCode,
+        scopeLevel: requiredTerritoryScope,
+        divisionId: validatedAdminTerritory.divisionId,
+        divisionName: validatedAdminTerritory.divisionName,
+        districtId: validatedAdminTerritory.districtId,
+        districtName: validatedAdminTerritory.districtName,
+        upazilaId: validatedAdminTerritory.upazilaId,
+        upazilaName: validatedAdminTerritory.upazilaName,
+        zoneId: validatedAdminTerritory.zoneId,
+        zoneName: validatedAdminTerritory.zoneName,
+        actorId: params.actorId,
+        actorName: params.actorName,
+        actorRole: 'super_admin'
+      });
+      if (!terrRes.success || !terrRes.data) {
+        return {
+          success: false,
+          statusCode: terrRes.statusCode,
+          message: terrRes.message || 'Territory persistence failed.',
+          user: baseUser
+        };
+      }
+      persistedTerritory = terrRes.data;
+    } else if (params.allowAdminFields && shouldClearPreviousTerritory) {
+      await defaultDepartmentGovernanceStore.clearUserTerritory({
+        userId: baseUser.id,
+        actorId: params.actorId,
+        actorName: params.actorName,
+        actorRole: 'super_admin',
+        reason: `Role changed to '${effectivePrimaryRole}' (non-regional scope)`
+      });
+      return {
+        success: true,
+        user: {
+          ...sanitizeOutgoingProfile(baseUser),
+          divisionId: undefined,
+          districtId: undefined,
+          upazilaId: undefined,
+          territoryAssignment: null
+        }
+      };
+    } else {
+      persistedTerritory = await defaultDepartmentGovernanceStore.getStoredUserTerritory(baseUser.id);
+    }
+
+    return {
+      success: true,
+      user: applyTerritoryToProfile(sanitizeOutgoingProfile(baseUser), persistedTerritory)
+    };
+  };
+
   if (resolved.store === 'company') {
     const res = await defaultCompanyAccountsAuthStore.updateCompanyProfile({
       identifierOrUserId: target.binaryCompanyId || target.id,
@@ -609,9 +900,29 @@ async function updateUnifiedUserProfile(params: {
     if (!res.success || !res.account) {
       return { success: false, statusCode: res.statusCode, message: res.message };
     }
-    const mapped = companyAccountToUserProfile(res.account);
-    await syncProfileFieldsToBinaryTree(mapped);
-    return { success: true, statusCode: 200, message: res.message, user: mapped };
+    let finalAccount = res.account;
+    if (
+      params.allowAdminFields &&
+      up.accountStatus &&
+      ['active', 'suspended', 'pending', 'banned'].includes(String(up.accountStatus)) &&
+      up.accountStatus !== finalAccount.accountStatus
+    ) {
+      const stRes = await defaultCompanyAccountsAuthStore.updateStatusBySuperAdmin({
+        identifierOrUserId: target.binaryCompanyId || target.id,
+        accountStatus: up.accountStatus
+      });
+      if (!stRes.success) {
+        return { success: false, statusCode: stRes.statusCode, message: stRes.message };
+      }
+      if (stRes.account) finalAccount = stRes.account;
+    }
+    const mapped = companyAccountToUserProfile(finalAccount);
+    const finalized = await finalizeUpdatedUserTerritory(mapped);
+    if (!finalized.success) {
+      return { success: false, statusCode: finalized.statusCode || 400, message: finalized.message || 'Territory persistence failed.' };
+    }
+    await syncProfileFieldsToBinaryTree(finalized.user);
+    return { success: true, statusCode: 200, message: res.message, user: finalized.user };
   }
 
   if (resolved.store === 'staff') {
@@ -642,12 +953,15 @@ async function updateUnifiedUserProfile(params: {
         zoneId: up.zoneId,
         zoneName: up.zoneName,
         address: up.mandatoryAddress,
+        primaryRole: up.primaryRole,
+        roles: up.roles,
         actorId: params.actorId,
         actorName: params.actorName
       });
       if (!res.success || !res.account) {
         return { success: false, statusCode: res.statusCode, message: res.message };
       }
+      let finalStaffAccount = res.account;
       if (up.accountStatus && up.accountStatus !== res.account.accountStatus) {
         const stRes = await serverStaffAccountsAuthStore.toggleStatus({
           roleGroup,
@@ -660,18 +974,17 @@ async function updateUnifiedUserProfile(params: {
         if (!stRes.success) {
           return { success: false, statusCode: stRes.statusCode, message: stRes.message };
         }
-        return {
-          success: true,
-          statusCode: 200,
-          message: res.message,
-          user: staffAccountToUserProfile(stRes.account || res.account)
-        };
+        if (stRes.account) finalStaffAccount = stRes.account;
+      }
+      const finalized = await finalizeUpdatedUserTerritory(staffAccountToUserProfile(finalStaffAccount));
+      if (!finalized.success) {
+        return { success: false, statusCode: finalized.statusCode || 400, message: finalized.message || 'Territory persistence failed.' };
       }
       return {
         success: true,
         statusCode: 200,
         message: res.message,
-        user: staffAccountToUserProfile(res.account)
+        user: finalized.user
       };
     }
 
@@ -731,8 +1044,12 @@ async function updateUnifiedUserProfile(params: {
       return { success: false, statusCode: res.statusCode, message: res.message };
     }
     const mapped = customerAccountToUserProfile(res.account);
-    await syncProfileFieldsToBinaryTree(mapped);
-    return { success: true, statusCode: 200, message: res.message, user: mapped };
+    const finalized = await finalizeUpdatedUserTerritory(mapped);
+    if (!finalized.success) {
+      return { success: false, statusCode: finalized.statusCode || 400, message: finalized.message || 'Territory persistence failed.' };
+    }
+    await syncProfileFieldsToBinaryTree(finalized.user);
+    return { success: true, statusCode: 200, message: res.message, user: finalized.user };
   }
 
   if (resolved.store === 'binary') {
@@ -797,8 +1114,12 @@ async function updateUnifiedUserProfile(params: {
       tradeLicenseBusinessName: up.tradeLicenseBusinessName,
       tradeLicenseNumber: up.tradeLicenseNumber,
       dealerOwnerName: up.dealerOwnerName,
+      divisionId: up.divisionId,
+      districtId: up.districtId,
+      upazilaId: up.upazilaId,
       zoneId: up.zoneId,
       zoneName: up.zoneName,
+      territoryAssignment: up.territoryAssignment,
       vehicleType: up.vehicleType,
       vehicleRegNumber: up.vehicleRegNumber,
       motorcycleModel: up.motorcycleModel,
@@ -814,13 +1135,21 @@ async function updateUnifiedUserProfile(params: {
   if (!genRes.success || !genRes.user) {
     return { success: false, statusCode: genRes.statusCode, message: genRes.message };
   }
-  const freshUser = sanitizeOutgoingProfile(genRes.user);
-  await syncProfileFieldsToBinaryTree(freshUser);
+
+  const finalized = await finalizeUpdatedUserTerritory(genRes.user);
+  if (!finalized.success) {
+    return {
+      success: false,
+      statusCode: finalized.statusCode || 400,
+      message: finalized.message || 'Territory persistence failed.'
+    };
+  }
+  await syncProfileFieldsToBinaryTree(finalized.user);
   return {
     success: true,
     statusCode: 200,
     message: genRes.message,
-    user: freshUser
+    user: finalized.user
   };
 }
 
@@ -1229,17 +1558,55 @@ Instructions:
         });
       }
 
-      // Reject privilege escalation & immutable identifier/financial tampering by non-Super-Admin users
+      // Reject privilege escalation & immutable identifier/financial/territory tampering by non-Super-Admin users
       if (!isVerifiedSuperAdmin) {
-        const restrictedRoleFields = ['roles', 'primaryRole', 'accountStatus', 'verificationStatus', 'tomokTokenBalance'];
+        const restrictedRoleFields = [
+          'roles',
+          'primaryRole',
+          'accountStatus',
+          'verificationStatus',
+          'tomokTokenBalance',
+          'territoryAssignment',
+          'territoryScopeLevel',
+          'divisionId',
+          'districtId',
+          'upazilaId'
+        ];
         const attemptedEscalation = restrictedRoleFields.filter((f) => {
           if (!(f in body) || body[f] === undefined) return false;
           if (f === 'roles') {
             const incoming = Array.isArray(body.roles) ? body.roles.join(',') : String(body.roles);
             return incoming !== (resolvedTarget.user.roles || []).join(',');
           }
+          if (f === 'territoryAssignment') {
+            return JSON.stringify(body.territoryAssignment ?? null) !== JSON.stringify(resolvedTarget.user.territoryAssignment ?? null);
+          }
           return String(body[f]) !== String((resolvedTarget.user as any)[f] ?? '');
         });
+
+        const isTargetTerritoryAdmin = isTerritoryAdminRole(
+          resolveHighestTerritoryRole(resolvedTarget.user.primaryRole, resolvedTarget.user.roles)
+        );
+        if (isTargetTerritoryAdmin) {
+          if ('zoneId' in body && body.zoneId !== undefined && String(body.zoneId) !== String(resolvedTarget.user.zoneId ?? '')) {
+            attemptedEscalation.push('zoneId');
+          }
+          if ('zoneName' in body && body.zoneName !== undefined && String(body.zoneName) !== String(resolvedTarget.user.zoneName ?? '')) {
+            attemptedEscalation.push('zoneName');
+          }
+          if (body.mandatoryAddress && typeof body.mandatoryAddress === 'object') {
+            for (const gKey of ['division', 'district', 'upazila', 'divisionId', 'districtId', 'upazilaId'] as const) {
+              if (
+                gKey in body.mandatoryAddress &&
+                body.mandatoryAddress[gKey] !== undefined &&
+                String(body.mandatoryAddress[gKey] || '').trim() !==
+                  String((resolvedTarget.user.mandatoryAddress as any)?.[gKey] || '').trim()
+              ) {
+                attemptedEscalation.push(`mandatoryAddress.${gKey}`);
+              }
+            }
+          }
+        }
 
         const immutableFields = [
           'sponsorId',
@@ -1300,41 +1667,63 @@ Instructions:
   app.patch('/api/profile', handleProfileSaveRequest);
   app.put('/api/profile', handleProfileSaveRequest);
 
-  // RBAC Middleware: Strict Super Admin Security Guard (declared prior to protected admin routes)
+  // RBAC Middleware: Strict Super Admin Security Guard (verifies caller against durable stores; rejects Managing Director & non-Super-Admin roles)
   const verifySuperAdminOnly = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
-      const requestorRole = (req.headers['x-user-role'] || req.query.requestorRole || req.body?.requestorRole || '').toString().toLowerCase().trim();
+      const rawRole = (req.headers['x-user-role'] || req.query.requestorRole || req.body?.requestorRole || '').toString().toLowerCase().trim();
+      const requestorRole = rawRole ? normalizeUserRole(rawRole) : '';
       const requestorId = (req.headers['x-user-id'] || req.query.requestorId || req.body?.requestorId || '').toString().trim();
 
-      // Verify any known requestorId does not belong to a non-super-admin account across all durable stores
-      const knownResolved = requestorId ? await resolveUnifiedUserProfile(requestorId) : null;
+      if (!requestorId) {
+        return res.status(401).json({
+          success: false,
+          errorCode: 401,
+          error: 'Unauthorized',
+          message: '401 Unauthorized: Authenticated Super Admin user ID is required.',
+          timestamp: new Date().toISOString()
+        });
+      }
+
+      const knownResolved = await resolveUnifiedUserProfile(requestorId);
       const knownUser = knownResolved?.user;
-      if (knownUser && knownUser.primaryRole !== 'super_admin' && !(knownUser.roles || []).includes('super_admin')) {
-        console.warn(`[RBAC BLOCKED] Non-Super-Admin account attempted Super Admin action. Role: '${requestorRole}', ID: '${requestorId}'`);
+
+      if (!knownUser) {
+        console.warn(`[RBAC BLOCKED] Unknown caller ID '${requestorId}' attempted Super Admin endpoint.`);
         return res.status(403).json({
           success: false,
           errorCode: 403,
           error: 'Forbidden Access',
-          message: `403 Forbidden: Account '${requestorId}' is NOT authorized for Super Admin actions.`,
+          message: `403 Forbidden: Account '${requestorId}' is NOT a verified Super Admin.`,
           timestamp: new Date().toISOString()
         });
       }
 
-      const isSuperAdmin =
-        requestorRole === 'super_admin' ||
-        requestorRole === 'founder' ||
-        (requestorId === FIXED_SUPER_ADMIN_ID && (!requestorRole || requestorRole === 'super_admin' || requestorRole === 'founder'));
-
-      if (!isSuperAdmin) {
-        console.warn(`[RBAC APPLICATION ACCESS BLOCKED] Unauthorized Super Admin endpoint access attempt. Role: '${requestorRole}', User ID: '${requestorId}'`);
+      if (knownUser.accountStatus !== 'active') {
         return res.status(403).json({
           success: false,
           errorCode: 403,
           error: 'Forbidden Access',
-          message: `403 Forbidden: Access is restricted exclusively to Super Admin. User role '${requestorRole || 'guest'}' is denied access.`,
+          message: `403 Forbidden: Account '${requestorId}' is not active.`,
           timestamp: new Date().toISOString()
         });
       }
+
+      const knownRoles = normalizeRoleList(knownUser.roles, knownUser.primaryRole);
+      const hasSuperAdminRole =
+        knownRoles.includes('super_admin') || knownUser.id === FIXED_SUPER_ADMIN_ID;
+
+      // Reject non-Super-Admin roles including managing_director (403)
+      if (!hasSuperAdminRole || (rawRole && requestorRole !== 'super_admin')) {
+        console.warn(`[RBAC BLOCKED] Non-Super-Admin account attempted Super Admin action. StoredRole: '${knownUser.primaryRole}', HeaderRole: '${rawRole}', ID: '${requestorId}'`);
+        return res.status(403).json({
+          success: false,
+          errorCode: 403,
+          error: 'Forbidden Access',
+          message: `403 Forbidden: Access restricted exclusively to Super Admin. Role '${knownUser.primaryRole}' is denied access.`,
+          timestamp: new Date().toISOString()
+        });
+      }
+
       return next();
     } catch (err) {
       return next(err);
@@ -1342,15 +1731,131 @@ Instructions:
   };
 
   /**
+   * Resolves caller identity cleanly from durable stores and validates a specific governance resource/action.
+   */
+  const resolveVerifiedCaller = async (req: express.Request): Promise<UserProfile | null> => {
+    const requestorId = (req.headers['x-user-id'] || req.query.requestorId || req.body?.requestorId || '').toString().trim();
+    if (!requestorId || requestorId.toLowerCase() === 'guest') return null;
+    const resolved = await resolveUnifiedUserProfile(requestorId);
+    return resolved?.user || null;
+  };
+
+  const requireGovernancePermission = (resource: GovernanceResourceKey, action: PermissionAction) => {
+    return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      try {
+        const caller = await resolveVerifiedCaller(req);
+        if (!caller) {
+          return res.status(401).json({
+            success: false,
+            errorCode: 401,
+            error: 'Unauthorized',
+            message: '401 Unauthorized: Valid authenticated session required.'
+          });
+        }
+        const overrides = await defaultDepartmentGovernanceStore.getPermissionOverridesForUser(caller.id);
+        if (!hasResourcePermission(caller, resource, action, overrides)) {
+          return res.status(403).json({
+            success: false,
+            errorCode: 403,
+            error: 'Forbidden Access',
+            message: `403 Forbidden: Role '${caller.primaryRole}' lacks '${action}' permission for '${resource}'.`
+          });
+        }
+        (req as any).verifiedCaller = caller;
+        return next();
+      } catch (err) {
+        return next(err);
+      }
+    };
+  };
+
+  /**
+   * PUBLIC USER REGISTRATION ENDPOINT (Customer / Seller)
+   */
+  app.post('/api/auth/register', async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const requestedRole = String(body.primaryRole || body.role || 'customer').trim().toLowerCase();
+      const assignedRole: UserRole =
+        requestedRole === 'seller' || requestedRole === 'dealer' || requestedRole === 'vendor'
+          ? 'seller'
+          : 'customer';
+
+      const fullName = String(body.fullName || '').trim();
+      const mobileNumber = normalizeBdMobileServer(String(body.mobileNumber || ''));
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+
+      if (!fullName) {
+        return res.status(400).json({ success: false, message: 'পূর্ণ নাম (Full Name) আবশ্যক।' });
+      }
+      if (!mobileNumber || mobileNumber.length < 11) {
+        return res.status(400).json({ success: false, message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর প্রদান করুন।' });
+      }
+      if (!password || password.length < 6) {
+        return res.status(400).json({ success: false, message: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ success: false, message: 'সঠিক ও বৈধ ইমেইল ঠিকানা প্রদান করুন।' });
+      }
+
+      if (email) {
+        const emailConflict = await checkCrossStoreEmailConflict({ email, excludeIds: [] });
+        if (emailConflict) {
+          return res.status(409).json({ success: false, message: emailConflict });
+        }
+      }
+      const mobileConflict = await checkCrossStoreMobileConflict({ mobileNumber, excludeIds: [] });
+      if (mobileConflict) {
+        return res.status(409).json({ success: false, message: mobileConflict });
+      }
+
+      const created = await serverGeneralUsersProfileStore.createUser({
+        fullName,
+        mobileNumber,
+        email: email || undefined,
+        password,
+        primaryRole: assignedRole,
+        roles: [assignedRole],
+        accountStatus: 'active',
+        verificationStatus: 'pending',
+        mandatoryAddress: body.mandatoryAddress,
+        shopName: body.shopName,
+        businessType: body.businessType,
+        tradeLicenseBusinessName: body.tradeLicenseBusinessName,
+        tradeLicenseNumber: body.tradeLicenseNumber,
+        dealerOwnerName: body.dealerOwnerName,
+        zoneId: body.zoneId,
+        zoneName: body.zoneName,
+        nationalId: body.nationalId,
+        dateOfBirth: body.dateOfBirth,
+        gender: body.gender
+      });
+
+      if (!created.success || !created.user) {
+        return res.status(created.statusCode || 400).json({ success: false, message: created.message });
+      }
+
+      return res.status(201).json({
+        success: true,
+        message: created.message,
+        user: sanitizeOutgoingProfile(created.user)
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'নিবন্ধন সম্পন্ন করতে সমস্যা হয়েছে।' });
+    }
+  });
+
+  /**
    * STRICT RBAC API ENDPOINT: Active User List
    * ONLY Super Admin can access the complete Active User list.
-   * Requests from Admin, Dealer, Vendor, Operations Partner, Rider, Customer are rejected with 403 Forbidden.
    */
   app.get('/api/admin/active-users', verifySuperAdminOnly, async (req, res) => {
     try {
       const requestorId = (req.headers['x-user-id'] || req.query.requestorId || '').toString();
       const search = (req.query.search || '').toString().toLowerCase();
-      const roleFilter = (req.query.role || 'all').toString();
+      const rawRoleFilter = (req.query.role || 'all').toString().trim().toLowerCase();
+      const roleFilter = rawRoleFilter !== 'all' ? normalizeUserRole(rawRoleFilter) : 'all';
       const statusFilter = (req.query.status || 'all').toString();
       const startDate = (req.query.startDate || '').toString();
       const endDate = (req.query.endDate || '').toString();
@@ -1358,6 +1863,17 @@ Instructions:
       const sortBy = (req.query.sortBy || 'newest').toString();
 
       const allUsers = await listAllSanitizedUnifiedUsers();
+      const roleCounts: Record<string, number> = {};
+      for (const r of APPROVED_ROLES) {
+        roleCounts[r] = allUsers.filter(
+          (u) => u.primaryRole === r || (u.roles || []).includes(r)
+        ).length;
+      }
+
+      const confirmedDemoCount = allUsers.filter(
+        (u) => CONFIRMED_DEMO_USER_IDS.has(u.id) || CONFIRMED_DEMO_STAFF_IDS.has(u.id)
+      ).length;
+
       let filtered = allUsers.filter((u) => {
         if (roleFilter !== 'all' && u.primaryRole !== roleFilter && !(u.roles || []).includes(roleFilter as UserRole)) {
           return false;
@@ -1365,8 +1881,19 @@ Instructions:
         if (statusFilter !== 'all' && u.accountStatus !== statusFilter) {
           return false;
         }
-        if (divisionFilter !== 'all' && u.mandatoryAddress?.division !== divisionFilter) {
-          return false;
+        if (divisionFilter !== 'all') {
+          const divRec = findBDDivisionByIdOrName(divisionFilter);
+          const targetDivId = divRec?.id || divisionFilter;
+          const matchesDivision =
+            u.divisionId === targetDivId ||
+            u.territoryAssignment?.divisionId === targetDivId ||
+            u.mandatoryAddress?.divisionId === targetDivId ||
+            u.mandatoryAddress?.division === divisionFilter ||
+            (divRec &&
+              (u.mandatoryAddress?.division === divRec.nameBn ||
+                u.mandatoryAddress?.division === divRec.nameEn ||
+                u.territoryAssignment?.divisionName === divRec.nameBn));
+          if (!matchesDivision) return false;
         }
         if (startDate && u.createdAt) {
           const uRegDate = u.createdAt.slice(0, 10);
@@ -1379,15 +1906,21 @@ Instructions:
         if (search.trim()) {
           const matchesId =
             u.id.toLowerCase().includes(search) ||
-            (u.permanentMemberId && u.permanentMemberId.toLowerCase().includes(search));
+            (u.permanentMemberId && u.permanentMemberId.toLowerCase().includes(search)) ||
+            (u.aponUniqueId && u.aponUniqueId.toLowerCase().includes(search)) ||
+            (u.customerId && u.customerId.toLowerCase().includes(search));
           const matchesName = u.fullName.toLowerCase().includes(search);
           const matchesMobile = (u.mobileNumber || '').includes(search);
           const matchesEmail = u.email && u.email.toLowerCase().includes(search);
           const matchesLocation =
-            u.mandatoryAddress &&
-            `${u.mandatoryAddress.division} ${u.mandatoryAddress.district} ${u.mandatoryAddress.upazila}`
-              .toLowerCase()
-              .includes(search);
+            (u.mandatoryAddress &&
+              `${u.mandatoryAddress.division || ''} ${u.mandatoryAddress.district || ''} ${u.mandatoryAddress.upazila || ''}`
+                .toLowerCase()
+                .includes(search)) ||
+            (u.territoryAssignment &&
+              `${u.territoryAssignment.divisionName || ''} ${u.territoryAssignment.districtName || ''} ${u.territoryAssignment.upazilaName || ''} ${u.territoryAssignment.zoneName || ''}`
+                .toLowerCase()
+                .includes(search));
           return matchesId || matchesName || matchesMobile || matchesEmail || matchesLocation;
         }
         return true;
@@ -1403,12 +1936,15 @@ Instructions:
         filtered.sort((a, b) => (b.tomokTokenBalance || 0) - (a.tomokTokenBalance || 0));
       }
 
-      console.log(`[RBAC API SUCCESS] Active Users retrieved for Super Admin (${requestorId}). Returned ${filtered.length} records.`);
+      console.log(`[RBAC API SUCCESS] Active Users retrieved for Super Admin (${requestorId}). Returned ${filtered.length} / ${allUsers.length} records.`);
 
       return res.json({
         success: true,
         data: filtered,
         totalCount: filtered.length,
+        totalRegisteredCount: allUsers.length,
+        roleCounts,
+        confirmedDemoCount,
         filtersApplied: {
           search,
           roleFilter,
@@ -1423,6 +1959,153 @@ Instructions:
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, message: err?.message || 'Failed to load active users' });
+    }
+  });
+
+  /**
+   * STRICT RBAC API ENDPOINT: Super Admin Create Real User
+   */
+  app.post('/api/admin/active-users', verifySuperAdminOnly, async (req, res) => {
+    try {
+      const requestorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString().trim();
+      const requestorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      if (!body.primaryRole || !isApprovedRole(body.primaryRole)) {
+        return res.status(400).json({
+          success: false,
+          message: 'অনুগ্রহ করে অনুমোদিত ১২টি রোলের মধ্যে থেকে একটি সঠিক রোল নির্বাচন করুন।'
+        });
+      }
+      if (Array.isArray(body.roles) && body.roles.some((r: unknown) => !isApprovedRole(r))) {
+        return res.status(400).json({
+          success: false,
+          message: 'অননুমোদিত রোল তালিকা গ্রহণযোগ্য নয়।'
+        });
+      }
+      const mobileNorm = normalizeBdMobileServer(String(body.mobileNumber || ''));
+      if (!mobileNorm || mobileNorm.length < 11) {
+        return res.status(400).json({ success: false, message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর আবশ্যক।' });
+      }
+
+      const assignedRoles = Array.isArray(body.roles) && body.roles.length > 0 ? body.roles : [body.primaryRole];
+      const highestRole = resolveHighestTerritoryRole(body.primaryRole, assignedRoles);
+      const requiredScope = getRequiredTerritoryScopeForRole(highestRole);
+      const taBody = body.territoryAssignment && typeof body.territoryAssignment === 'object' ? body.territoryAssignment : null;
+
+      let validatedTerr: ReturnType<typeof validateAdminTerritorySelection> | null = null;
+      if (requiredScope) {
+        validatedTerr = validateAdminTerritorySelection({
+          primaryRole: body.primaryRole,
+          roles: assignedRoles,
+          divisionId: taBody?.divisionId ?? body.divisionId ?? body.mandatoryAddress?.divisionId,
+          divisionName: taBody?.divisionName ?? body.divisionName ?? body.mandatoryAddress?.division,
+          districtId: taBody?.districtId ?? body.districtId ?? body.mandatoryAddress?.districtId,
+          districtName: taBody?.districtName ?? body.districtName ?? body.mandatoryAddress?.district,
+          upazilaId: taBody?.upazilaId ?? taBody?.zoneId ?? body.upazilaId ?? body.zoneId ?? body.mandatoryAddress?.upazilaId,
+          upazilaName: taBody?.upazilaName ?? body.upazilaName ?? body.mandatoryAddress?.upazila,
+          zoneId: taBody?.zoneId ?? body.zoneId ?? body.upazilaId,
+          zoneName: taBody?.zoneName ?? body.zoneName
+        });
+        if (!validatedTerr.valid) {
+          return res.status(validatedTerr.errorCode || 400).json({
+            success: false,
+            message: validatedTerr.message || 'প্রশাসনিক এলাকার তথ্য সঠিক নয়।'
+          });
+        }
+      }
+
+      if (body.email) {
+        const emailConflict = await checkCrossStoreEmailConflict({ email: String(body.email), excludeIds: [] });
+        if (emailConflict) return res.status(409).json({ success: false, message: emailConflict });
+      }
+      const mobileConflict = await checkCrossStoreMobileConflict({ mobileNumber: mobileNorm, excludeIds: [] });
+      if (mobileConflict) return res.status(409).json({ success: false, message: mobileConflict });
+
+      const cleanAddress =
+        validatedTerr && requiredScope
+          ? {
+              ...(body.mandatoryAddress && typeof body.mandatoryAddress === 'object' ? body.mandatoryAddress : {}),
+              division: validatedTerr.divisionName || '',
+              divisionId: validatedTerr.divisionId || '',
+              district: requiredScope === 'division' ? '' : (validatedTerr.districtName || ''),
+              districtId: requiredScope === 'division' ? '' : (validatedTerr.districtId || ''),
+              upazila: requiredScope === 'upazila_zone' ? (validatedTerr.upazilaName || '') : '',
+              upazilaId: requiredScope === 'upazila_zone' ? (validatedTerr.upazilaId || '') : '',
+              zoneId: requiredScope === 'upazila_zone' ? (validatedTerr.zoneId || '') : '',
+              zoneName: requiredScope === 'upazila_zone' ? (validatedTerr.zoneName || '') : ''
+            }
+          : body.mandatoryAddress;
+
+      const result = await serverGeneralUsersProfileStore.createUser({
+        fullName: String(body.fullName || '').trim(),
+        mobileNumber: mobileNorm,
+        email: body.email ? String(body.email).trim().toLowerCase() : undefined,
+        password: String(body.password || 'Apon@2026'),
+        primaryRole: body.primaryRole,
+        roles: assignedRoles,
+        accountStatus: body.accountStatus || 'active',
+        verificationStatus: body.verificationStatus || 'verified',
+        mandatoryAddress: cleanAddress,
+        divisionId: validatedTerr?.divisionId || body.divisionId,
+        districtId:
+          validatedTerr && requiredScope
+            ? (requiredScope === 'division' ? undefined : validatedTerr.districtId)
+            : body.districtId,
+        upazilaId:
+          validatedTerr && requiredScope
+            ? (requiredScope === 'upazila_zone' ? validatedTerr.upazilaId : undefined)
+            : body.upazilaId,
+        shopName: body.shopName,
+        businessType: body.businessType,
+        zoneId:
+          validatedTerr && requiredScope
+            ? (requiredScope === 'upazila_zone' ? validatedTerr.zoneId : undefined)
+            : body.zoneId,
+        zoneName:
+          validatedTerr && requiredScope
+            ? (requiredScope === 'upazila_zone' ? validatedTerr.zoneName : undefined)
+            : body.zoneName,
+        nationalId: body.nationalId,
+        dateOfBirth: body.dateOfBirth,
+        gender: body.gender
+      });
+
+      if (!result.success || !result.user) {
+        return res.status(result.statusCode || 400).json({ success: false, message: result.message });
+      }
+
+      if (validatedTerr?.valid && requiredScope) {
+        const terrRes = await defaultDepartmentGovernanceStore.assignUserTerritory({
+          userId: result.user.id,
+          roleCode: validatedTerr.roleCode,
+          scopeLevel: requiredScope,
+          divisionId: validatedTerr.divisionId,
+          divisionName: validatedTerr.divisionName,
+          districtId: validatedTerr.districtId,
+          districtName: validatedTerr.districtName,
+          upazilaId: validatedTerr.upazilaId,
+          upazilaName: validatedTerr.upazilaName,
+          zoneId: validatedTerr.zoneId,
+          zoneName: validatedTerr.zoneName,
+          actorId: requestorId,
+          actorName: requestorName,
+          actorRole: 'super_admin'
+        });
+        if (!terrRes.success) {
+          return res.status(terrRes.statusCode).json({ success: false, message: terrRes.message });
+        }
+      }
+
+      const verifiedReadBack = await resolveUnifiedUserProfile(result.user.id);
+      const fresh = verifiedReadBack?.user || sanitizeOutgoingProfile(result.user);
+      return res.status(201).json({
+        success: true,
+        message: result.message,
+        data: fresh,
+        user: fresh
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Failed to create user' });
     }
   });
 
@@ -1449,9 +2132,9 @@ Instructions:
   });
 
   /**
-   * IMMUTABLE SUPER ADMIN GUARD: Durable User Edit Endpoint
+   * IMMUTABLE SUPER ADMIN GUARD: Durable User Edit Endpoint (PUT & PATCH)
    */
-  app.put('/api/admin/active-users/:id', verifySuperAdminOnly, async (req, res) => {
+  const handleSuperAdminUserEdit = async (req: express.Request, res: express.Response) => {
     try {
       const requestorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString().trim();
       const requestorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
@@ -1484,25 +2167,244 @@ Instructions:
     } catch (err: any) {
       return res.status(500).json({ success: false, message: err?.message || 'Failed to update user record' });
     }
+  };
+  app.put('/api/admin/active-users/:id', verifySuperAdminOnly, handleSuperAdminUserEdit);
+  app.patch('/api/admin/active-users/:id', verifySuperAdminOnly, handleSuperAdminUserEdit);
+
+  /**
+   * SUPER ADMIN USER ACCOUNT STATUS UPDATE ENDPOINT
+   */
+  app.patch('/api/admin/active-users/:id/status', verifySuperAdminOnly, async (req, res) => {
+    try {
+      const actorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString().trim();
+      const actorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
+      const userId = decodeURIComponent(req.params.id || '').trim();
+      const nextStatus = String(req.body?.accountStatus || '').trim() as AccountStatus;
+
+      if (!['active', 'suspended', 'pending', 'banned'].includes(nextStatus)) {
+        return res.status(400).json({
+          success: false,
+          message: 'বৈধ অ্যাকাউন্ট স্ট্যাটাস প্রদান করুন (active, suspended, pending, banned)।'
+        });
+      }
+
+      if (
+        (userId === FIXED_SUPER_ADMIN_ID || userId === 'AB-1000000001' || userId === 'usr-company-root') &&
+        nextStatus !== 'active'
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: '৪০৩: মূল Super Admin ও Company Master Root অ্যাকাউন্ট স্থগিত বা নিষ্ক্রিয় করা যাবে না।'
+        });
+      }
+
+      const resolved = await resolveUnifiedUserProfile(userId);
+      if (!resolved) {
+        return res.status(404).json({ success: false, message: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' });
+      }
+
+      if (resolved.store === 'company') {
+        const compRes = await defaultCompanyAccountsAuthStore.updateStatusBySuperAdmin({
+          identifierOrUserId: resolved.user.binaryCompanyId || resolved.user.id,
+          accountStatus: nextStatus
+        });
+        if (!compRes.success) return res.status(compRes.statusCode).json(compRes);
+      } else if (resolved.store === 'staff') {
+        const roleGroup =
+          resolved.user.primaryRole === 'delivery_rider' || resolved.user.roles.includes('delivery_rider')
+            ? 'rider'
+            : 'dealer';
+        const stRes = await serverStaffAccountsAuthStore.toggleStatus({
+          roleGroup,
+          accountId: resolved.user.id,
+          accountStatus: nextStatus === 'active' ? 'active' : 'suspended',
+          reason: req.body?.reason ? String(req.body.reason) : 'Super Admin status update',
+          actorId,
+          actorName
+        });
+        if (!stRes.success) return res.status(stRes.statusCode).json(stRes);
+      } else if (resolved.store === 'customer') {
+        const custStatus =
+          nextStatus === 'pending'
+            ? 'pending_verification'
+            : nextStatus === 'banned'
+              ? 'suspended'
+              : nextStatus;
+        const custRes = await defaultCustomerLedgerStore.updateStatusBySuperAdmin({
+          targetId: resolved.user.customerId || resolved.user.id,
+          accountStatus: custStatus
+        });
+        if (!custRes.success) return res.status(custRes.statusCode).json(custRes);
+      } else {
+        const genRes = await serverGeneralUsersProfileStore.updateStatusBySuperAdmin({
+          targetId: resolved.user.id,
+          accountStatus: nextStatus
+        });
+        if (!genRes.success) return res.status(genRes.statusCode).json(genRes);
+      }
+
+      const verifiedReadBack = await resolveUnifiedUserProfile(resolved.user.id);
+      return res.json({
+        success: true,
+        message: `অ্যাকাউন্ট '${resolved.user.fullName}' এর স্ট্যাটাস '${nextStatus}' করা হয়েছে।`,
+        user: verifiedReadBack?.user || { ...resolved.user, accountStatus: nextStatus }
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'অ্যাকাউন্ট স্ট্যাটাস পরিবর্তন করা যায়নি।' });
+    }
   });
 
   /**
-   * IMMUTABLE SUPER ADMIN GUARD: Delete User Endpoint
+   * SUPER ADMIN REAL PASSWORD RESET ENDPOINT (ALL STORES + OPTIONAL SUPABASE AUTH ADMIN SYNC)
+   */
+  app.post('/api/admin/active-users/:id/reset-password', verifySuperAdminOnly, async (req, res) => {
+    try {
+      const actorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString().trim();
+      const actorName = decodeHeaderActorName(req.headers['x-user-name'], 'Mirza Khatib Uddin');
+      const userId = decodeURIComponent(req.params.id || '').trim();
+      const newPassword = String(req.body?.newPassword || '');
+      const mustChangePassword = Boolean(req.body?.mustChangePassword);
+
+      if (!newPassword || newPassword.length < 6) {
+        return res.status(400).json({
+          success: false,
+          message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+        });
+      }
+
+      const resolved = await resolveUnifiedUserProfile(userId);
+      if (!resolved) {
+        return res.status(404).json({ success: false, message: 'ব্যবহারকারী ডাটাবেসে খুঁজে পাওয়া যায়নি।' });
+      }
+
+      let resetResult: { success: boolean; statusCode: number; message: string };
+      if (resolved.store === 'company') {
+        resetResult = await defaultCompanyAccountsAuthStore.resetPasswordBySuperAdmin({
+          identifierOrUserId: resolved.user.binaryCompanyId || resolved.user.id,
+          newPassword,
+          forceChangeOnNextLogin: mustChangePassword
+        });
+      } else if (resolved.store === 'staff') {
+        resetResult = await serverStaffAccountsAuthStore.resetPasswordFlexibleBySuperAdmin({
+          accountId: resolved.user.id,
+          newPassword,
+          forceChangeOnNextLogin: mustChangePassword,
+          actorId,
+          actorName
+        });
+      } else if (resolved.store === 'customer') {
+        resetResult = await defaultCustomerLedgerStore.resetPasswordBySuperAdmin({
+          targetId: resolved.user.customerId || resolved.user.id,
+          newPassword
+        });
+      } else {
+        resetResult = await serverGeneralUsersProfileStore.resetPasswordBySuperAdmin({
+          targetId: resolved.user.id,
+          newPassword,
+          forceChangeOnNextLogin: mustChangePassword
+        });
+      }
+
+      if (!resetResult.success) {
+        return res.status(resetResult.statusCode || 400).json(resetResult);
+      }
+
+      // Optional Supabase Auth Admin API sync when service role key is provisioned server-side
+      const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+      const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+      const supabaseAuthId = (resolved.user as any).supabaseAuthId;
+      if (supabaseUrl && supabaseServiceKey && supabaseAuthId) {
+        try {
+          await fetch(`${supabaseUrl.replace(/\/$/, '')}/auth/v1/admin/users/${encodeURIComponent(supabaseAuthId)}`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: supabaseServiceKey,
+              Authorization: `Bearer ${supabaseServiceKey}`
+            },
+            body: JSON.stringify({ password: newPassword })
+          });
+        } catch (supaErr) {
+          console.warn('[Supabase Admin Password Sync] Non-fatal warning:', supaErr);
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: resetResult.message,
+        passwordUpdatedAt: new Date().toISOString()
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'পাসওয়ার্ড রিসেট ব্যর্থ হয়েছে।' });
+    }
+  });
+
+  /**
+   * IMMUTABLE SUPER ADMIN GUARD: FK-Checked Safe Delete User Endpoint
    */
   app.delete('/api/admin/active-users/:id', verifySuperAdminOnly, async (req, res) => {
     try {
       const userId = decodeURIComponent(req.params.id || '').trim();
-      const result = await serverGeneralUsersProfileStore.deleteBySuperAdmin(userId);
-      if (!result.success) {
-        return res.status(result.statusCode).json({
+      if (userId === FIXED_SUPER_ADMIN_ID || userId === 'AB-1000000001' || userId === 'usr-company-root') {
+        return res.status(403).json({
           success: false,
-          errorCode: result.statusCode,
-          message: result.message
+          errorCode: 403,
+          message: '৪০৩ Forbidden: মূল Super Admin ও Company Master Root অ্যাকাউন্ট কখনো ডিলিট করা যাবে না।'
+        });
+      }
+
+      const resolved = await resolveUnifiedUserProfile(userId);
+      if (!resolved) {
+        return res.status(404).json({ success: false, errorCode: 404, message: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' });
+      }
+
+      if (resolved.store === 'company') {
+        return res.status(409).json({
+          success: false,
+          errorCode: 409,
+          message: 'কোম্পানি মাস্টার বাইনারি অ্যাকাউন্টের সাথে ট্রি স্ট্রাকচার যুক্ত থাকায় এটি ডিলিট করা যাবে না।'
+        });
+      }
+
+      // Check Binary Tree descendant/referral integrity before deleting any user
+      const treeState = await defaultBinaryTreeStore.getState();
+      const targetNode = findBinaryTreeNodeById(
+        treeState.treeState.nodes,
+        resolved.user.customerId || resolved.user.binaryCompanyId || resolved.user.id,
+        treeState.treeState.idMigrationMappings
+      );
+      if (targetNode && (targetNode.leftChildId || targetNode.rightChildId || (targetNode.pv || 0) > 0)) {
+        return res.status(409).json({
+          success: false,
+          errorCode: 409,
+          message: 'এই অ্যাকাউন্টের অধীনে সক্রিয় বাইনারি ট্রি বা পিভি রেকর্ড থাকায় ডিলিট করা সম্ভব নয়।'
+        });
+      }
+
+      let delRes: { success: boolean; statusCode: number; message: string };
+      if (resolved.store === 'staff') {
+        delRes = await serverStaffAccountsAuthStore.deleteBySuperAdmin(resolved.user.id);
+      } else if (resolved.store === 'customer') {
+        const protectSet = new Set<string>([FIXED_SUPER_ADMIN_ID, 'AB-1000000001']);
+        if (targetNode) protectSet.add(targetNode.id);
+        delRes = await defaultCustomerLedgerStore.deleteCustomerSafely({
+          targetId: resolved.user.customerId || resolved.user.id,
+          protectedIds: protectSet
+        });
+      } else {
+        delRes = await serverGeneralUsersProfileStore.deleteBySuperAdmin(resolved.user.id);
+      }
+
+      if (!delRes.success) {
+        return res.status(delRes.statusCode).json({
+          success: false,
+          errorCode: delRes.statusCode,
+          message: delRes.message
         });
       }
       return res.json({
         success: true,
-        message: result.message
+        message: delRes.message
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, message: err?.message || 'Failed to delete user record' });
@@ -1510,24 +2412,122 @@ Instructions:
   });
 
   /**
-   * SECURE CREDENTIALS ENDPOINT: Super Admin Password Update
+   * SUPER ADMIN SAFE DEMO/FAKE ACCOUNT AUDIT & CLEANUP
+   * Only removes explicitly confirmed seed/demo records after verifying no genuine wallet/tree/order dependencies exist.
    */
-  app.post('/api/admin/change-password', verifySuperAdminOnly, (req, res) => {
-    const { newPassword } = req.body || {};
+  app.post('/api/admin/cleanup-fake-users', verifySuperAdminOnly, async (req, res) => {
+    try {
+      const dryRun = Boolean(req.body?.dryRun);
+      const treeState = await defaultBinaryTreeStore.getState();
+      const protectIds = new Set<string>([FIXED_SUPER_ADMIN_ID, 'AB-1000000001', 'usr-company-root']);
 
-    if (!newPassword || newPassword.length < 6) {
-      return res.status(400).json({
-        success: false,
-        error: 'Password must be at least 6 characters long.'
+      // Protect any user linked to a genuine binary node with descendants or PV > 0
+      for (const n of treeState.treeState.nodes) {
+        if (n.nodeStatus !== 'blank' && !n.isBlankSlot && ((n.pv || 0) > 0 || n.leftChildId || n.rightChildId)) {
+          protectIds.add(n.id);
+          if (n.userId) protectIds.add(n.userId);
+        }
+      }
+
+      const [genPurge, staffPurge] = dryRun
+        ? [
+            {
+              removedIds: (await serverGeneralUsersProfileStore.listSanitized())
+                .filter((u) => CONFIRMED_DEMO_USER_IDS.has(u.id) && !protectIds.has(u.id))
+                .map((u) => u.id),
+              skippedIds: [] as string[]
+            },
+            {
+              removedIds: (await serverStaffAccountsAuthStore.listAllStaffSanitized())
+                .filter((s) => CONFIRMED_DEMO_STAFF_IDS.has(s.id) && !protectIds.has(s.id))
+                .map((s) => s.id),
+              skippedIds: [] as string[]
+            }
+          ]
+        : await Promise.all([
+            serverGeneralUsersProfileStore.purgeConfirmedDemoUsers(protectIds),
+            serverStaffAccountsAuthStore.purgeConfirmedDemoStaff(protectIds)
+          ]);
+
+      const demoAppIds = new Set(['APP-000001', 'APP-000002', 'APP-000003', 'APP-000004', 'APP-000005', 'APP-000006']);
+      let removedApps = 0;
+      if (!dryRun) {
+        for (let i = serverRoleApplications.length - 1; i >= 0; i--) {
+          if (demoAppIds.has(serverRoleApplications[i].id)) {
+            serverRoleApplications.splice(i, 1);
+            removedApps++;
+          }
+        }
+      } else {
+        removedApps = serverRoleApplications.filter((a) => demoAppIds.has(a.id)).length;
+      }
+
+      const removedUserIds = [...genPurge.removedIds, ...staffPurge.removedIds];
+      return res.json({
+        success: true,
+        dryRun,
+        removedUserIds,
+        removedCount: removedUserIds.length,
+        removedDemoApplicationsCount: removedApps,
+        skippedProtectedIds: [...genPurge.skippedIds, ...staffPurge.skippedIds],
+        message: dryRun
+          ? `অডিট সম্পন্ন: ${removedUserIds.length}টি নিশ্চিত ডেমো ইউজার এবং ${removedApps}টি ডেমো আবেদন অপসারণযোগ্য।`
+          : `${removedUserIds.length}টি নিশ্চিত ডেমো/সিড ইউজার অ্যাকাউন্ট নিরাপদভাবে অপসারণ করা হয়েছে। প্রকৃত সকল ব্যবহারকারী ও লেনদেন অক্ষুণ্ণ রয়েছে।`
       });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Demo cleanup failed' });
     }
+  });
 
-    console.log(`[SECURITY AUDIT] Super Admin (${FIXED_SUPER_ADMIN_ID}) password updated securely.`);
+  /**
+   * SECURE CREDENTIALS ENDPOINT: Real Durable Super Admin Password Update
+   */
+  app.post('/api/admin/change-password', verifySuperAdminOnly, async (req, res) => {
+    try {
+      const requestorId = (req.headers['x-user-id'] || FIXED_SUPER_ADMIN_ID).toString().trim();
+      const { currentPassword, newPassword, targetUserId } = req.body || {};
 
-    return res.json({
-      success: true,
-      message: `Super Admin ID (${FIXED_SUPER_ADMIN_ID}) credentials updated securely in database.`
-    });
+      if (!newPassword || String(newPassword).length < 6) {
+        return res.status(400).json({
+          success: false,
+          message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+        });
+      }
+
+      const effectiveTarget = String(targetUserId || requestorId || FIXED_SUPER_ADMIN_ID).trim();
+
+      if (effectiveTarget === FIXED_SUPER_ADMIN_ID || effectiveTarget === requestorId) {
+        if (!currentPassword) {
+          return res.status(400).json({
+            success: false,
+            message: 'নিরাপত্তার জন্য বর্তমান পাসওয়ার্ড প্রদান করা আবশ্যক।'
+          });
+        }
+        if (effectiveTarget === 'AB-1000000001' || effectiveTarget === 'usr-company-root') {
+          const compRes = await defaultCompanyAccountsAuthStore.changePassword({
+            identifierOrUserId: effectiveTarget,
+            currentPassword: String(currentPassword),
+            newPassword: String(newPassword)
+          });
+          return res.status(compRes.statusCode).json(compRes);
+        }
+        const genRes = await serverGeneralUsersProfileStore.changeOwnPassword({
+          identifierOrUserId: effectiveTarget,
+          currentPassword: String(currentPassword),
+          newPassword: String(newPassword)
+        });
+        return res.status(genRes.statusCode).json(genRes);
+      }
+
+      const resetRes = await serverGeneralUsersProfileStore.resetPasswordBySuperAdmin({
+        targetId: effectiveTarget,
+        newPassword: String(newPassword),
+        forceChangeOnNextLogin: Boolean(req.body?.mustChangePassword)
+      });
+      return res.status(resetRes.statusCode).json(resetRes);
+    } catch (err: any) {
+      return res.status(500).json({ success: false, message: err?.message || 'Super Admin password update failed' });
+    }
   });
 
   /**
@@ -1555,22 +2555,36 @@ Instructions:
    * SYSTEM STATS ENDPOINT
    */
   app.get('/api/admin/system-stats', async (req, res) => {
-    const requestorRole = (req.headers['x-user-role'] || req.query.requestorRole || '').toString().toLowerCase();
+    const rawRole = (req.headers['x-user-role'] || req.query.requestorRole || '').toString().toLowerCase().trim();
+    const requestorRole = rawRole ? normalizeUserRole(rawRole) : '';
 
-    if (requestorRole !== 'super_admin' && requestorRole !== 'admin') {
+    if (
+      requestorRole !== 'super_admin' &&
+      requestorRole !== 'managing_director' &&
+      requestorRole !== 'divisional_admin' &&
+      requestorRole !== 'district_admin'
+    ) {
       return res.status(403).json({ success: false, error: 'Forbidden' });
     }
 
     const allUsers = await listAllSanitizedUnifiedUsers();
+    const roleCounts: Record<string, number> = {};
+    for (const r of APPROVED_ROLES) {
+      roleCounts[r] = allUsers.filter(
+        (u) => u.primaryRole === r || (u.roles || []).includes(r)
+      ).length;
+    }
+
     return res.json({
       success: true,
       stats: {
         superAdminId: FIXED_SUPER_ADMIN_ID,
         immutabilityEnforced: true,
         totalUsers: allUsers.length,
-        activeMembers: allUsers.filter((u) => (u.roles || []).includes('network_member')).length,
-        dealers: allUsers.filter((u) => (u.roles || []).includes('dealer')).length,
-        deliveryRiders: allUsers.filter((u) => (u.roles || []).includes('delivery_rider')).length,
+        activeMembers: allUsers.filter((u) => u.primaryRole === 'networker' || (u.roles || []).includes('networker')).length,
+        dealers: allUsers.filter((u) => u.primaryRole === 'seller' || (u.roles || []).includes('seller')).length,
+        deliveryRiders: allUsers.filter((u) => u.primaryRole === 'delivery_rider' || (u.roles || []).includes('delivery_rider')).length,
+        roleCounts,
         totalTokenCirculation: allUsers.reduce((acc, u) => acc + (u.tomokTokenBalance || 0), 0),
         serverTimestamp: new Date().toISOString(),
         databaseTriggerStatus: 'ACTIVE_AND_PROTECTED'
@@ -1586,7 +2600,7 @@ Instructions:
     {
       id: 'AUD-FIN-001',
       userId: 'usr-finance-01',
-      userRole: 'finance',
+      userRole: 'account_officer',
       action: 'SETTLEMENT_APPROVED',
       transactionId: 'SET-99124',
       previousValue: 'Status: Pending (৳14,200)',
@@ -1660,15 +2674,16 @@ Instructions:
     }
   ];
 
-  // Helper middleware for Finance authorization
+  // Helper middleware for Finance authorization (Strict 12-role RBAC)
   const verifyFinanceAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const role = (req.headers['x-user-role'] || req.query.requestorRole || req.body.requestorRole || '').toString().toLowerCase();
-    const allowed = ['super_admin', 'founder', 'finance', 'admin'];
+    const rawRole = (req.headers['x-user-role'] || req.query.requestorRole || req.body?.requestorRole || '').toString().toLowerCase().trim();
+    const role = rawRole ? normalizeUserRole(rawRole) : '';
+    const allowed = ['super_admin', 'managing_director', 'account_officer', 'divisional_admin', 'district_admin'];
     if (!allowed.includes(role)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden Access',
-        message: '403 Forbidden: Authorized Finance & Accounts Officer or Executive access required.'
+        message: '403 Forbidden: Authorized Account Officer or Executive access required.'
       });
     }
     next();
@@ -1739,12 +2754,18 @@ Instructions:
   // APON BAZAR APPLICATION ROLE SYSTEM — SUPER ADMIN ONLY BACKEND API
   // =========================================================================
 
+  type ApprovedAppRoleType = 'divisional_admin' | 'district_admin' | 'upazila_admin' | 'delivery_rider';
+
   interface ServerRoleApplication {
     id: string;
     applicationId: string;
     trackingNumber: string;
-    roleType: 'admin' | 'operational_officer' | 'delivery_man';
-    appliedPosition: 'Admin' | 'Operations Officer' | 'Product Delivery Man';
+    roleType: ApprovedAppRoleType;
+    appliedPosition:
+      | 'Divisional Admin'
+      | 'District Admin'
+      | 'Upazila Admin / Operational Officer'
+      | 'Delivery Rider';
     fullName: string;
     applicantName: string;
     mobileNumber: string;
@@ -1790,343 +2811,20 @@ Instructions:
     updatedAt: string;
   }
 
+  const normalizeApplicationRoleType = (raw: string): ApprovedAppRoleType => {
+    const norm = normalizeUserRole(raw);
+    if (norm === 'divisional_admin') return 'divisional_admin';
+    if (norm === 'district_admin') return 'district_admin';
+    if (norm === 'upazila_admin') return 'upazila_admin';
+    return 'delivery_rider';
+  };
+
   let applicationSequence = 100;
 
-  const serverRoleApplications: ServerRoleApplication[] = [
-    {
-      id: 'APP-000001',
-      applicationId: 'APP-000001',
-      trackingNumber: 'APP-ADM-260101',
-      roleType: 'admin',
-      appliedPosition: 'Admin',
-      fullName: 'তানজিনা রহমান',
-      applicantName: 'তানজিনা রহমান',
-      mobileNumber: '01711000002',
-      email: 'tanjina.admin@aponbazar.com',
-      nationalId: '19942691234567892',
-      dateOfBirth: '1994-05-20',
-      gender: 'female',
-      division: 'ঢাকা',
-      district: 'ঢাকা',
-      upazila: 'গুলশান',
-      unionName: 'গুলশান-১',
-      address: 'ব্লক বি, রোড ৫১, গুলশান-১, ঢাকা',
-      fullAddress: 'ব্লক বি, রোড ৫১, গুলশান-১, ঢাকা',
-      educationalQualification: 'MBA in Management, Dhaka University',
-      experienceYears: '5+ Years',
-      previousExperience: 'Former Regional Operations Lead at Retail Co.',
-      statementOfPurpose: 'Dedicated to modernizing grocery and e-commerce distribution across Dhaka District.',
-      documents: [
-        { title: 'National ID Card (Front & Back)', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' },
-        { title: 'Educational Certificate (MBA)', url: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' },
-        { title: 'Trade/Professional Reference', url: 'https://images.unsplash.com/photo-1450133064473-71024230f91b?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' }
-      ],
-      profilePhotoUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&q=80&w=250',
-      nidFrontPhotoUrl: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400',
-      status: 'Approved',
-      reviewedBy: 'Mirza Khatib Uddin (Super Admin)',
-      reviewedByUserId: FIXED_SUPER_ADMIN_ID,
-      reviewedByUserName: 'Mirza Khatib Uddin',
-      reviewDate: '2026-01-02',
-      reviewedAt: '2026-01-02T10:00:00.000Z',
-      adminNotes: 'Candidate has exemplary qualifications and leadership credentials for Dhaka District Admin role.',
-      internalNotes: [
-        { id: 'NOTE-001', authorId: FIXED_SUPER_ADMIN_ID, authorName: 'Mirza Khatib Uddin', text: 'Document verification and background check completed successfully.', createdAt: '2026-01-02T09:30:00.000Z' }
-      ],
-      history: [
-        { id: 'HIST-001', action: 'Application Submitted', actorId: 'usr-applicant-01', actorName: 'তানজিনা রহমান', timestamp: '2026-01-01T08:30:00.000Z', note: 'Public Portal Submission' },
-        { id: 'HIST-002', action: 'Application Reviewed', actorId: FIXED_SUPER_ADMIN_ID, actorName: 'Mirza Khatib Uddin', timestamp: '2026-01-02T09:15:00.000Z', note: 'Put under executive review' },
-        { id: 'HIST-003', action: 'Application Approved', actorId: FIXED_SUPER_ADMIN_ID, actorName: 'Mirza Khatib Uddin', timestamp: '2026-01-02T10:00:00.000Z', note: 'Approved and granted District Admin role (ADM-DHAKA-01)' }
-      ],
-      assignedUserId: 'usr-admin-02',
-      assignedRoleUniqueId: 'ADM-DHAKA-01',
-      approvedAt: '2026-01-02T10:00:00.000Z',
-      applicationDate: '2026-01-01',
-      createdAt: '2026-01-01T08:30:00.000Z',
-      updatedAt: '2026-01-02T10:00:00.000Z'
-    },
-    {
-      id: 'APP-000002',
-      applicationId: 'APP-000002',
-      trackingNumber: 'APP-OPS-260102',
-      roleType: 'operational_officer',
-      appliedPosition: 'Operations Officer',
-      fullName: 'ফরিদা পারভীন',
-      applicantName: 'ফরিদা পারভীন',
-      mobileNumber: '01611000005',
-      email: 'farida.ops@aponbazar.com',
-      nationalId: '19912691234567895',
-      dateOfBirth: '1991-03-30',
-      gender: 'female',
-      division: 'রাজশাহী',
-      district: 'রাজশাহী',
-      upazila: 'বোয়ালিয়া',
-      unionName: 'সাহেব বাজার',
-      address: 'হাব ভবন ৩য় তলা, সাহেব বাজার, বোয়ালিয়া, রাজশাহী',
-      fullAddress: 'হাব ভবন ৩য় তলা, সাহেব বাজার, বোয়ালিয়া, রাজশাহী',
-      educationalQualification: 'BBA in Supply Chain Management',
-      experienceYears: '4 Years',
-      previousExperience: 'Hub in-charge and logistics coordinator',
-      statementOfPurpose: 'Ensuring 100% same-day and fresh deliveries across Boalia Upazila.',
-      documents: [
-        { title: 'NID Card Copy', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' },
-        { title: 'Supply Chain Diploma', url: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' }
-      ],
-      profilePhotoUrl: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&q=80&w=250',
-      status: 'Approved',
-      reviewedBy: 'Mirza Khatib Uddin (Super Admin)',
-      reviewedByUserId: FIXED_SUPER_ADMIN_ID,
-      reviewedByUserName: 'Mirza Khatib Uddin',
-      reviewDate: '2026-01-12',
-      reviewedAt: '2026-01-12T14:00:00.000Z',
-      adminNotes: 'Approved as Upazila Operations Officer for Boalia Upazila.',
-      internalNotes: [],
-      history: [
-        { id: 'HIST-004', action: 'Application Submitted', actorId: 'usr-applicant-02', actorName: 'ফরিদা পারভীন', timestamp: '2026-01-10T11:20:00.000Z', note: 'Public Portal Submission' },
-        { id: 'HIST-005', action: 'Application Approved', actorId: FIXED_SUPER_ADMIN_ID, actorName: 'Mirza Khatib Uddin', timestamp: '2026-01-12T14:00:00.000Z', note: 'Assigned OPS-BOALIA-01' }
-      ],
-      assignedUserId: 'usr-partner-05',
-      assignedRoleUniqueId: 'OPS-BOALIA-01',
-      approvedAt: '2026-01-12T14:00:00.000Z',
-      applicationDate: '2026-01-10',
-      createdAt: '2026-01-10T11:20:00.000Z',
-      updatedAt: '2026-01-12T14:00:00.000Z'
-    },
-    {
-      id: 'APP-000003',
-      applicationId: 'APP-000003',
-      trackingNumber: 'APP-DEL-260103',
-      roleType: 'delivery_man',
-      appliedPosition: 'Product Delivery Man',
-      fullName: 'রাশেদুল হাসান',
-      applicantName: 'রাশেদুল হাসান',
-      mobileNumber: '01511000006',
-      email: 'rashedul.del@aponbazar.com',
-      nationalId: '19982691234567896',
-      dateOfBirth: '1998-09-18',
-      gender: 'male',
-      division: 'ঢাকা',
-      district: 'ঢাকা',
-      upazila: 'মিরপুর',
-      unionName: 'মিরপুর-১০',
-      address: 'ব্লক সি, লাইন ২, মিরপুর-১০, ঢাকা',
-      fullAddress: 'ব্লক সি, লাইন ২, মিরপুর-১০, ঢাকা',
-      vehicleType: 'Motorcycle',
-      vehicleRegNumber: 'DHAKA-METRO-HA-12-3456',
-      drivingLicenseNumber: 'DL-88392019',
-      emergencyContact: '01711223344',
-      emergencyContactRelation: 'Brother',
-      educationalQualification: 'HSC Passed',
-      experienceYears: '3 Years',
-      previousExperience: 'Food & Express parcel delivery rider',
-      statementOfPurpose: 'Eager to serve customers with speed, precision, and courtesy.',
-      documents: [
-        { title: 'Driving License Copy', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' },
-        { title: 'Vehicle Registration Document', url: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' }
-      ],
-      profilePhotoUrl: 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?auto=format&fit=crop&q=80&w=250',
-      status: 'Approved',
-      reviewedBy: 'Mirza Khatib Uddin (Super Admin)',
-      reviewedByUserId: FIXED_SUPER_ADMIN_ID,
-      reviewedByUserName: 'Mirza Khatib Uddin',
-      reviewDate: '2026-01-15',
-      reviewedAt: '2026-01-15T09:00:00.000Z',
-      adminNotes: 'Valid license and motorcycle verified. Assigned Mirpur delivery route.',
-      internalNotes: [],
-      history: [
-        { id: 'HIST-006', action: 'Application Submitted', actorId: 'usr-applicant-03', actorName: 'রাশেদুল হাসান', timestamp: '2026-01-14T15:10:00.000Z', note: 'Public Portal Submission' },
-        { id: 'HIST-007', action: 'Application Approved', actorId: FIXED_SUPER_ADMIN_ID, actorName: 'Mirza Khatib Uddin', timestamp: '2026-01-15T09:00:00.000Z', note: 'Assigned DEL-MIRPUR-01' }
-      ],
-      assignedUserId: 'usr-rider-06',
-      assignedRoleUniqueId: 'DEL-MIRPUR-01',
-      approvedAt: '2026-01-15T09:00:00.000Z',
-      applicationDate: '2026-01-14',
-      createdAt: '2026-01-14T15:10:00.000Z',
-      updatedAt: '2026-01-15T09:00:00.000Z'
-    },
-    {
-      id: 'APP-000004',
-      applicationId: 'APP-000004',
-      trackingNumber: 'APP-ADM-260210',
-      roleType: 'admin',
-      appliedPosition: 'Admin',
-      fullName: 'মোঃ শহিদুল আলম',
-      applicantName: 'মোঃ শহিদুল আলম',
-      mobileNumber: '01819876543',
-      email: 'shahidul.khulna@gmail.com',
-      nationalId: '19892691234567898',
-      dateOfBirth: '1989-08-14',
-      gender: 'male',
-      division: 'খুলনা',
-      district: 'খুলনা',
-      upazila: 'খুলনা সদর',
-      unionName: 'সোনাডাঙ্গা',
-      address: 'মজিদ স্মরণী, সোনাডাঙ্গা, খুলনা',
-      fullAddress: 'মজিদ স্মরণী, সোনাডাঙ্গা, খুলনা',
-      educationalQualification: 'Masters in Economics, Rajshahi University',
-      experienceYears: '6 Years',
-      previousExperience: 'Business Development Manager at Agro Export Ltd.',
-      statementOfPurpose: 'I want to lead APON BAZAR operations across Khulna District as the District Admin.',
-      documents: [
-        { title: 'National ID Card', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' },
-        { title: 'Academic Certificate (Masters)', url: 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=400', type: 'application/pdf' }
-      ],
-      profilePhotoUrl: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&q=80&w=250',
-      status: 'Pending',
-      adminNotes: 'Under review for Khulna District Admin appointment.',
-      internalNotes: [],
-      history: [
-        { id: 'HIST-008', action: 'Application Submitted', actorId: 'usr-applicant-04', actorName: 'মোঃ শহিদুল আলম', timestamp: '2026-02-10T11:00:00.000Z', note: 'Public Portal Submission' }
-      ],
-      applicationDate: '2026-02-10',
-      createdAt: '2026-02-10T11:00:00.000Z',
-      updatedAt: '2026-02-10T11:00:00.000Z'
-    },
-    {
-      id: 'APP-000005',
-      applicationId: 'APP-000005',
-      trackingNumber: 'APP-OPS-260215',
-      roleType: 'operational_officer',
-      appliedPosition: 'Operations Officer',
-      fullName: 'আরিফুল ইসলাম সুজন',
-      applicantName: 'আরিফুল ইসলাম সুজন',
-      mobileNumber: '01912345670',
-      email: 'ariful.dumuria@gmail.com',
-      nationalId: '19932691234567877',
-      dateOfBirth: '1993-11-22',
-      gender: 'male',
-      division: 'খুলনা',
-      district: 'খুলনা',
-      upazila: 'ডুমুরিয়া',
-      unionName: 'ডুমুরিয়া সদর',
-      address: 'ডুমুরিয়া বাজার রোড, ডুমুরিয়া, খুলনা',
-      fullAddress: 'ডুমুরিয়া বাজার রোড, ডুমুরিয়া, খুলনা',
-      educationalQualification: 'Graduation in Management',
-      experienceYears: '3.5 Years',
-      previousExperience: 'Local FMCG Distribution Supervisor',
-      statementOfPurpose: 'Eager to manage and monitor order distribution in Dumuria Upazila.',
-      documents: [
-        { title: 'National ID Card', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' }
-      ],
-      profilePhotoUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&q=80&w=250',
-      status: 'Pending',
-      internalNotes: [],
-      history: [
-        { id: 'HIST-009', action: 'Application Submitted', actorId: 'usr-applicant-05', actorName: 'আরিফুল ইসলাম সুজন', timestamp: '2026-02-15T09:45:00.000Z', note: 'Public Portal Submission' }
-      ],
-      applicationDate: '2026-02-15',
-      createdAt: '2026-02-15T09:45:00.000Z',
-      updatedAt: '2026-02-15T09:45:00.000Z'
-    },
-    {
-      id: 'APP-000006',
-      applicationId: 'APP-000006',
-      trackingNumber: 'APP-DEL-260218',
-      roleType: 'delivery_man',
-      appliedPosition: 'Product Delivery Man',
-      fullName: 'সাজ্জাদ হোসেন রনি',
-      applicantName: 'সাজ্জাদ হোসেন রনি',
-      mobileNumber: '01755123456',
-      email: 'sajjad.rider@gmail.com',
-      nationalId: '19992691234567844',
-      dateOfBirth: '1999-04-12',
-      gender: 'male',
-      division: 'খুলনা',
-      district: 'খুলনা',
-      upazila: 'ডুমুরিয়া',
-      unionName: 'ডুমুরিয়া সদর',
-      address: 'শান্তিনগর, ডুমুরিয়া, খুলনা',
-      fullAddress: 'শান্তিনগর, ডুমুরিয়া, খুলনা',
-      vehicleType: 'Bicycle',
-      emergencyContact: '01755998877',
-      emergencyContactRelation: 'Father',
-      educationalQualification: 'HSC',
-      experienceYears: '1 Year',
-      previousExperience: 'Courier Delivery Boy',
-      statementOfPurpose: 'Fast and reliable delivery in Dumuria local area.',
-      documents: [
-        { title: 'NID Card Copy', url: 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' }
-      ],
-      profilePhotoUrl: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&q=80&w=250',
-      status: 'Pending',
-      internalNotes: [],
-      history: [
-        { id: 'HIST-010', action: 'Application Submitted', actorId: 'usr-applicant-06', actorName: 'সাজ্জাদ হোসেন রনি', timestamp: '2026-02-18T14:30:00.000Z', note: 'Public Portal Submission' }
-      ],
-      applicationDate: '2026-02-18',
-      createdAt: '2026-02-18T14:30:00.000Z',
-      updatedAt: '2026-02-18T14:30:00.000Z'
-    }
-  ];
-
-  const serverApplicationAuditLogs: any[] = [
-    {
-      id: 'AUD-APP-001',
-      superAdminId: FIXED_SUPER_ADMIN_ID,
-      superAdminName: 'Mirza Khatib Uddin',
-      applicationId: 'APP-000001',
-      applicantName: 'তানজিনা রহমান',
-      appliedPosition: 'Admin',
-      action: 'Application Approved',
-      date: '2026-01-02',
-      time: '10:00:00',
-      reasonOrNote: 'District Admin appointed for Dhaka District with Role ID ADM-DHAKA-01',
-      createdAt: '2026-01-02T10:00:00.000Z'
-    },
-    {
-      id: 'AUD-APP-002',
-      superAdminId: FIXED_SUPER_ADMIN_ID,
-      superAdminName: 'Mirza Khatib Uddin',
-      applicationId: 'APP-000002',
-      applicantName: 'ফরিদা পারভীন',
-      appliedPosition: 'Operations Officer',
-      action: 'Application Approved',
-      date: '2026-01-12',
-      time: '14:00:00',
-      reasonOrNote: 'Operations Officer appointed for Boalia Upazila with Role ID OPS-BOALIA-01',
-      createdAt: '2026-01-12T14:00:00.000Z'
-    },
-    {
-      id: 'AUD-APP-003',
-      superAdminId: FIXED_SUPER_ADMIN_ID,
-      superAdminName: 'Mirza Khatib Uddin',
-      applicationId: 'APP-000003',
-      applicantName: 'রাশেদুল হাসান',
-      appliedPosition: 'Product Delivery Man',
-      action: 'Application Approved',
-      date: '2026-01-15',
-      time: '09:00:00',
-      reasonOrNote: 'Product Delivery Rider verified and onboarded with Role ID DEL-MIRPUR-01',
-      createdAt: '2026-01-15T09:00:00.000Z'
-    }
-  ];
-
-  const serverSuperAdminNotifications: any[] = [
-    {
-      id: 'NOTIF-APP-001',
-      userId: FIXED_SUPER_ADMIN_ID,
-      title: 'New Admin Application Received',
-      message: 'New Admin application submitted by মোঃ শহিদুল আলম. Application ID: APP-000004. District: খুলনা.',
-      createdAt: '2026-02-10T11:00:00.000Z',
-      isRead: false
-    },
-    {
-      id: 'NOTIF-APP-002',
-      userId: FIXED_SUPER_ADMIN_ID,
-      title: 'New Operations Officer Application Received',
-      message: 'New Operations Officer application submitted by আরিফুল ইসলাম সুজন. Application ID: APP-000005. Upazila: ডুমুরিয়া, District: খুলনা.',
-      createdAt: '2026-02-15T09:45:00.000Z',
-      isRead: false
-    },
-    {
-      id: 'NOTIF-APP-003',
-      userId: FIXED_SUPER_ADMIN_ID,
-      title: 'New Product Delivery Man Application Received',
-      message: 'New Product Delivery Man application submitted by সাজ্জাদ হোসেন রনি. Application ID: APP-000006. District: খুলনা.',
-      createdAt: '2026-02-18T14:30:00.000Z',
-      isRead: false
-    }
-  ];
+  // Clean store: no fake/demo seeded applications
+  const serverRoleApplications: ServerRoleApplication[] = [];
+  const serverApplicationAuditLogs: any[] = [];
+  const serverSuperAdminNotifications: any[] = [];
 
   /**
    * GET /api/applications
@@ -2229,21 +2927,31 @@ Instructions:
       applicationSequence++;
       const paddedSeq = String(applicationSequence).padStart(6, '0');
       const applicationId = `APP-${paddedSeq}`;
-      const rolePrefix = data.roleType === 'admin' ? 'ADM' : data.roleType === 'operational_officer' ? 'OPS' : 'DEL';
+      const normRoleType = normalizeApplicationRoleType(String(data.roleType || 'delivery_rider'));
+      const rolePrefix =
+        normRoleType === 'divisional_admin'
+          ? 'DIV'
+          : normRoleType === 'district_admin'
+          ? 'DST'
+          : normRoleType === 'upazila_admin'
+          ? 'UPZ'
+          : 'DEL';
       const trackingNumber = `APP-${rolePrefix}-${Date.now().toString().slice(-6)}`;
 
-      const appliedPosition =
-        data.roleType === 'admin'
-          ? 'Admin'
-          : data.roleType === 'operational_officer'
-          ? 'Operations Officer'
-          : 'Product Delivery Man';
+      const appliedPosition: ServerRoleApplication['appliedPosition'] =
+        normRoleType === 'divisional_admin'
+          ? 'Divisional Admin'
+          : normRoleType === 'district_admin'
+          ? 'District Admin'
+          : normRoleType === 'upazila_admin'
+          ? 'Upazila Admin / Operational Officer'
+          : 'Delivery Rider';
 
       const newApp: ServerRoleApplication = {
         id: applicationId,
         applicationId,
         trackingNumber,
-        roleType: data.roleType,
+        roleType: normRoleType,
         appliedPosition,
         fullName: data.fullName,
         applicantName: data.fullName,
@@ -2267,10 +2975,12 @@ Instructions:
         drivingLicenseNumber: data.drivingLicenseNumber,
         emergencyContact: data.emergencyContact,
         emergencyContactRelation: data.emergencyContactRelation,
-        documents: data.documents || [
-          { title: 'National ID Front', url: data.nidFrontPhotoUrl || 'https://images.unsplash.com/photo-1589829545856-d10d557cf95f?auto=format&fit=crop&q=80&w=400', type: 'image/jpeg' }
-        ],
-        profilePhotoUrl: data.profilePhotoUrl || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=250',
+        documents: Array.isArray(data.documents)
+          ? data.documents
+          : data.nidFrontPhotoUrl
+          ? [{ title: 'National ID Front', url: data.nidFrontPhotoUrl, type: 'image/jpeg' }]
+          : [],
+        profilePhotoUrl: data.profilePhotoUrl || '',
         status: 'Pending',
         adminNotes: '',
         internalNotes: [],
@@ -2367,13 +3077,16 @@ Instructions:
         targetApp.reviewedAt = nowIso;
         targetApp.approvedAt = nowIso;
 
-        // Generate Role ID
-        if (targetApp.roleType === 'admin') {
+        // Generate Role ID aligned with strict approved roles
+        if (targetApp.roleType === 'divisional_admin') {
+          const divCode = targetApp.division.replace(/\s+/g, '').slice(0, 4).toUpperCase();
+          targetApp.assignedRoleUniqueId = `DIV-${divCode}-${Date.now().toString().slice(-4)}`;
+        } else if (targetApp.roleType === 'district_admin') {
           const distCode = targetApp.district.replace(/\s+/g, '').slice(0, 4).toUpperCase();
-          targetApp.assignedRoleUniqueId = `ADM-${distCode}-${Date.now().toString().slice(-4)}`;
-        } else if (targetApp.roleType === 'operational_officer') {
+          targetApp.assignedRoleUniqueId = `DST-${distCode}-${Date.now().toString().slice(-4)}`;
+        } else if (targetApp.roleType === 'upazila_admin') {
           const upzCode = (targetApp.upazila || 'UPZ').replace(/\s+/g, '').slice(0, 4).toUpperCase();
-          targetApp.assignedRoleUniqueId = `OPS-${upzCode}-${Date.now().toString().slice(-4)}`;
+          targetApp.assignedRoleUniqueId = `UPZ-${upzCode}-${Date.now().toString().slice(-4)}`;
         } else {
           targetApp.assignedRoleUniqueId = `DEL-${Date.now().toString().slice(-6)}`;
         }
@@ -2503,16 +3216,16 @@ Instructions:
    * =========================================================================
    */
   const verifyAdminOrSuperAdmin = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const requestorRole = (req.headers['x-user-role'] || req.query.requestorRole || '').toString().toLowerCase();
-    const requestorId = (req.headers['x-user-id'] || req.query.requestorId || '').toString();
+    const rawRole = (req.headers['x-user-role'] || req.query.requestorRole || '').toString().toLowerCase().trim();
+    const requestorRole = rawRole ? normalizeUserRole(rawRole) : '';
+    const requestorId = (req.headers['x-user-id'] || req.query.requestorId || '').toString().trim();
     const isAllowed =
       requestorRole === 'super_admin' ||
-      requestorRole === 'admin' ||
-      requestorRole === 'founder' ||
+      requestorRole === 'divisional_admin' ||
+      requestorRole === 'district_admin' ||
       requestorId === FIXED_SUPER_ADMIN_ID ||
       requestorId === 'APON-SADMIN-001' ||
-      requestorId === 'AponSA-000001' ||
-      requestorId === 'usr-admin-02';
+      requestorId === 'AponSA-000001';
 
     if (!isAllowed) {
       return res.status(403).json({
@@ -2736,13 +3449,13 @@ Instructions:
       const targetNode = findBinaryTreeNodeById(nodes, cleanTarget, mappings);
       const ledgerAccount = await defaultCustomerLedgerStore.findAccountByUserIdOrCustomerId(cleanTarget);
 
+      const normReqRole = requestorRole ? normalizeUserRole(requestorRole) : '';
       const isKnownAdmin =
-        requestorRole === 'super_admin' ||
-        requestorRole === 'admin' ||
-        requestorRole === 'founder' ||
+        normReqRole === 'super_admin' ||
+        normReqRole === 'divisional_admin' ||
+        normReqRole === 'district_admin' ||
         requestorUserId === FIXED_SUPER_ADMIN_ID ||
         requestorUserId === 'APON-SADMIN-001' ||
-        requestorUserId === 'usr-admin-02' ||
         requestorUserId === 'usr-company-root';
 
       if (!targetNode && !ledgerAccount) {
@@ -2759,8 +3472,7 @@ Instructions:
         const targetUserIdResolved = (targetNode?.userId || ledgerAccount?.userId || '').toLowerCase();
         const ownsTarget =
           (targetUserIdResolved && targetUserIdResolved === requestorUserId.toLowerCase()) ||
-          (requestorCompanyId && targetIdResolved === requestorCompanyId.toLowerCase()) ||
-          (requestorUserId === 'usr-network-07' && targetIdResolved === 'ab-1000000002');
+          (requestorCompanyId && targetIdResolved === requestorCompanyId.toLowerCase());
 
         if (!ownsTarget) {
           return res.status(403).json({
@@ -2836,9 +3548,11 @@ Instructions:
         });
       }
 
+      const normReqRole = requestorRole ? normalizeUserRole(requestorRole) : '';
       const isAdmin =
-        requestorRole === 'super_admin' ||
-        requestorRole === 'admin' ||
+        normReqRole === 'super_admin' ||
+        normReqRole === 'divisional_admin' ||
+        normReqRole === 'district_admin' ||
         requestorUserId === FIXED_SUPER_ADMIN_ID ||
         requestorUserId === 'usr-company-root';
 
@@ -2947,7 +3661,11 @@ Instructions:
       const targetCustomerId = targetNode?.id || String(customerId || requestorCompanyId || '');
       const targetUserId = targetNode?.userId || requestorUserId;
 
-      const isAdmin = requestorRole === 'super_admin' || requestorRole === 'admin';
+      const normReqRole = requestorRole ? normalizeUserRole(requestorRole) : '';
+      const isAdmin =
+        normReqRole === 'super_admin' ||
+        normReqRole === 'divisional_admin' ||
+        normReqRole === 'district_admin';
       if (!isAdmin && targetUserId !== requestorUserId) {
         return res.status(403).json({ success: false, statusCode: 403, message: 'Access Denied' });
       }
@@ -3574,21 +4292,43 @@ Instructions:
   app.post('/api/auth/change-password', async (req, res) => {
     try {
       const { identifierOrUserId, currentPassword, newPassword } = req.body || {};
-      const result = await defaultCompanyAccountsAuthStore.changePassword({
-        identifierOrUserId: String(identifierOrUserId || ''),
-        currentPassword: String(currentPassword || ''),
-        newPassword: String(newPassword || '')
+      const cleanId = String(identifierOrUserId || '').trim();
+      const curPw = String(currentPassword || '');
+      const newPw = String(newPassword || '');
+
+      const companyResult = await defaultCompanyAccountsAuthStore.changePassword({
+        identifierOrUserId: cleanId,
+        currentPassword: curPw,
+        newPassword: newPw
       });
-      if (result.statusCode !== 404) {
-        return res.status(result.statusCode).json(result);
+      if (companyResult.statusCode !== 404) {
+        return res.status(companyResult.statusCode).json(companyResult);
       }
 
       const staffResult = await serverStaffAccountsAuthStore.changeOwnPassword({
-        identifierOrUserId: String(identifierOrUserId || ''),
-        currentPassword: String(currentPassword || ''),
-        newPassword: String(newPassword || '')
+        identifierOrUserId: cleanId,
+        currentPassword: curPw,
+        newPassword: newPw
       });
-      return res.status(staffResult.statusCode).json(staffResult);
+      if (staffResult.statusCode !== 404) {
+        return res.status(staffResult.statusCode).json(staffResult);
+      }
+
+      const custResult = await defaultCustomerLedgerStore.changeOwnPassword({
+        identifierOrUserId: cleanId,
+        currentPassword: curPw,
+        newPassword: newPw
+      });
+      if (custResult.statusCode !== 404) {
+        return res.status(custResult.statusCode).json(custResult);
+      }
+
+      const genResult = await serverGeneralUsersProfileStore.changeOwnPassword({
+        identifierOrUserId: cleanId,
+        currentPassword: curPw,
+        newPassword: newPw
+      });
+      return res.status(genResult.statusCode).json(genResult);
     } catch (err: any) {
       return res.status(500).json({
         success: false,
@@ -3596,6 +4336,219 @@ Instructions:
       });
     }
   });
+
+  /**
+   * =========================================================================
+   * MANAGING DIRECTOR EXECUTIVE OVERVIEW & APPROVAL ENDPOINTS
+   * Strictly authenticated against durable server stores & governance permissions.
+   * Zero dummy data: all metrics derive directly from live persisted stores.
+   * =========================================================================
+   */
+  app.get(
+    '/api/md/executive-overview',
+    requireGovernancePermission('executive_reports', 'VIEW'),
+    async (req, res) => {
+      try {
+        const caller = (req as any).verifiedCaller as UserProfile;
+        if (!canAccessExecutiveOverview(caller)) {
+          return res.status(403).json({
+            success: false,
+            errorCode: 403,
+            message: '403 Forbidden: Nationwide executive overview is restricted to Managing Director and Super Admin.'
+          });
+        }
+
+        const [allUsers, treePayload, approvals, governanceLogs, govState] = await Promise.all([
+          listAllSanitizedUnifiedUsers(),
+          defaultBinaryTreeStore.getState(),
+          defaultDepartmentGovernanceStore.listExecutiveApprovals('all'),
+          defaultDepartmentGovernanceStore.listGovernanceAuditLogs(60),
+          defaultDepartmentGovernanceStore.getState()
+        ]);
+
+        const roleWiseCounts = {} as Record<(typeof APPROVED_ROLES)[number], number>;
+        for (const r of APPROVED_ROLES) {
+          roleWiseCounts[r] = allUsers.filter(
+            (u) => normalizeUserRole(u.primaryRole) === r || (u.roles || []).map(normalizeUserRole).includes(r)
+          ).length;
+        }
+
+        const activeUsers = allUsers.filter((u) => u.accountStatus === 'active').length;
+        const staffAndAdminRoles = new Set<string>([
+          'managing_director',
+          'super_admin',
+          'divisional_admin',
+          'district_admin',
+          'upazila_admin',
+          'hr_officer',
+          'account_officer',
+          'customer_care'
+        ]);
+
+        const employeesAndAdminsCount = allUsers.filter((u) => {
+          const normPrimary = normalizeUserRole(u.primaryRole);
+          return staffAndAdminRoles.has(normPrimary);
+        }).length;
+
+        const deptMap = new Map<DepartmentCode, number>();
+        for (const dept of SEVEN_DEPARTMENTS) {
+          deptMap.set(dept.code, 0);
+        }
+        for (const u of allUsers) {
+          const explicitDept = govState.departmentAssignments.find((d) => d.userId === u.id && d.isPrimary);
+          const deptCode = explicitDept?.departmentCode || getDefaultDepartmentForRole(u.primaryRole);
+          deptMap.set(deptCode, (deptMap.get(deptCode) || 0) + 1);
+        }
+
+        const departmentsSummary = SEVEN_DEPARTMENTS.map((dept) => ({
+          code: dept.code,
+          order: dept.order,
+          nameEn: dept.nameEn,
+          nameBn: dept.nameBn,
+          descriptionEn: dept.descriptionEn,
+          descriptionBn: dept.descriptionBn,
+          assignedStaffCount: deptMap.get(dept.code) || 0,
+          pendingApprovalsCount: approvals.filter(
+            (a) => a.departmentCode === dept.code && a.status === 'pending'
+          ).length,
+          primaryRoles: dept.defaultRoles
+        }));
+
+        const treeNodes = Object.values(treePayload.treeState?.nodes || {}) as Array<Record<string, any>>;
+        const activeTreeMembers = treeNodes.filter(
+          (n) => n && n.nodeStatus !== 'blank' && !n.isBlankSlot && n.active !== false
+        ).length;
+        const totalTokensInCirculation = allUsers.reduce(
+          (sum, u) => sum + (Number(u.tomokTokenBalance) || 0),
+          0
+        );
+
+        const callerRoles = normalizeRoleList(caller.roles, caller.primaryRole);
+
+        return res.json({
+          success: true,
+          overview: {
+            generatedAt: new Date().toISOString(),
+            scope: 'nationwide',
+            geography: {
+              divisionsCount: BD_DIVISIONS_TABLE.length,
+              districtsCount: BD_DISTRICTS_TABLE.length,
+              upazilasZonesCount: BD_UPAZILAS_TABLE.length
+            },
+            usersSummary: {
+              totalRegisteredUsers: allUsers.length,
+              activeUsers,
+              suspendedOrPendingUsers: Math.max(0, allUsers.length - activeUsers),
+              customersCount: roleWiseCounts.customer || 0,
+              networkersCount: roleWiseCounts.networker || 0,
+              sellersCount: roleWiseCounts.seller || 0,
+              deliveryRidersCount: roleWiseCounts.delivery_rider || 0,
+              employeesAndAdminsCount,
+              roleWiseCounts
+            },
+            networkSummary: {
+              registeredTreeMembers: treePayload.registeredMembers?.length || 0,
+              activeTreeMembers,
+              blankSlots: treePayload.blankPositions?.length || 0,
+              totalTokensInCirculation
+            },
+            departmentsSummary,
+            administrativeHierarchy: {
+              managingDirectors: roleWiseCounts.managing_director || 0,
+              superAdmins: roleWiseCounts.super_admin || 0,
+              divisionalAdmins: roleWiseCounts.divisional_admin || 0,
+              districtAdmins: roleWiseCounts.district_admin || 0,
+              upazilaAdmins: roleWiseCounts.upazila_admin || 0,
+              hrOfficers: roleWiseCounts.hr_officer || 0,
+              accountOfficers: roleWiseCounts.account_officer || 0,
+              customerCareOfficers: roleWiseCounts.customer_care || 0,
+              territoryAssignmentsCount: govState.territoryAssignments.filter((t) => t.isActive).length
+            },
+            executiveApprovals: approvals,
+            pendingApprovalsCount: approvals.filter((a) => a.status === 'pending').length,
+            recentActivities: governanceLogs,
+            permissionsSummary: {
+              canApproveExecutiveItems: callerRoles.includes('managing_director'),
+              canMutateUserCredentialsOrIds: callerRoles.includes('super_admin'),
+              canDeleteUsers: callerRoles.includes('super_admin'),
+              superAdminOnlyBoundaryNoteEn:
+                'Super Admin technical security (All User ID CRUD, password resets, token rules, system architecture) remains isolated from Managing Director governance.',
+              superAdminOnlyBoundaryNoteBn:
+                'সুপার এডমিনের সিস্টেম সিকিউরিটি, ইউজার আইডি এডিট/ডিলিট ও পাসওয়ার্ড রিসেট ক্ষমতা ম্যানেজিং ডিরেক্টরের নির্বাহী ড্যাশবোর্ড থেকে সম্পূর্ণ আলাদা রাখা হয়েছে।'
+            }
+          }
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          message: err?.message || 'Failed to load executive overview'
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/md/approvals',
+    requireGovernancePermission('executive_approvals', 'VIEW'),
+    async (req, res) => {
+      try {
+        const statusParam = String(req.query.status || 'all').trim();
+        const statusFilter =
+          statusParam === 'pending' || statusParam === 'approved' || statusParam === 'rejected'
+            ? statusParam
+            : 'all';
+        const approvals = await defaultDepartmentGovernanceStore.listExecutiveApprovals(statusFilter);
+        return res.json({
+          success: true,
+          approvals,
+          total: approvals.length
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          message: err?.message || 'Failed to load executive approvals'
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/md/approvals/:id/decision',
+    requireGovernancePermission('executive_approvals', 'APPROVE'),
+    async (req, res) => {
+      try {
+        const caller = (req as any).verifiedCaller as UserProfile;
+        const approvalId = decodeURIComponent(req.params.id || '').trim();
+        const decision = String(req.body?.decision || '').trim().toLowerCase();
+        const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+
+        if (decision !== 'approved' && decision !== 'rejected') {
+          return res.status(400).json({
+            success: false,
+            message: "Decision must be strictly 'approved' or 'rejected'."
+          });
+        }
+
+        const result = await defaultDepartmentGovernanceStore.decideExecutiveApproval({
+          approvalId,
+          decision,
+          reason,
+          actorUser: caller
+        });
+
+        return res.status(result.statusCode).json({
+          success: result.success,
+          message: result.message,
+          approval: result.data
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          message: err?.message || 'Failed to record executive approval decision'
+        });
+      }
+    }
+  );
 
   // Vite Middleware for Development (Dynamic import to avoid bundling Vite in production)
   if (process.env.NODE_ENV !== 'production') {
@@ -3791,8 +4744,14 @@ function generateFallbackChatReply(message: string, userRole: string, customerNa
   if (textLower.includes('ডেলিভারি') || textLower.includes('চার্জ') || textLower.includes('কবে')) {
     return `ঢাকা সিটির মধ্যে ৬০ টাকা এবং ঢাকার বাইরে ১২০ টাকা ডেলিভারি চার্জ প্রযোজ্য। ক্যাশ অন ডেলিভারি (COD) ও হোম ডেলিভারি সুবিধা ২৪-৪৮ ঘণ্টার মধ্যে সম্পন্ন হয়।`;
   }
-  if (userRole === 'operations_partner' || userRole === 'super_admin' || userRole === 'admin') {
-    return `সিস্টেম স্ট্যাটাস স্বাভাবিক রয়েছে। আপনার হাবের আঞ্চলিক ডিলার ও রাইডারগণ সক্রিয় রয়েছে এবং SMS চ্যানেল ও AI অটো-অর্ডার রাউটিং সফলভাবে কাজ করছে।`;
+  const normChatRole = userRole ? normalizeUserRole(userRole) : 'customer';
+  if (
+    normChatRole === 'upazila_admin' ||
+    normChatRole === 'super_admin' ||
+    normChatRole === 'divisional_admin' ||
+    normChatRole === 'district_admin'
+  ) {
+    return `সিস্টেম স্ট্যাটাস স্বাভাবিক রয়েছে। আপনার হাবের আঞ্চলিক সেলার ও রাইডারগণ সক্রিয় রয়েছে এবং SMS চ্যানেল ও AI অটো-অর্ডার রাউটিং সফলভাবে কাজ করছে।`;
   }
   return `আসসালামু আলাইকুম! APON BAZAR (আপন বাজার) ২৪/৭ AI গ্রাহক সেবায় স্বাগতম। আমি কীভাবে আপনাকে কেনাকাটা বা অর্ডার সংক্রান্ত তথ্যে সহায়তা করতে পারি?`;
 }

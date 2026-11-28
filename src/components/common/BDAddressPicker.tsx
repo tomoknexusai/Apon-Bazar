@@ -32,6 +32,10 @@ import { useBDLocalDatabase } from '../../context/BDLocalDatabaseContext';
 import { useLocalAddressDatabase } from '../../context/LocalAddressDatabaseContext';
 import { useSystemSettings } from '../../context/SystemSettingsContext';
 import {
+  getZoneCenterCoordinates,
+  resolveValidatedCoordinatesForZone
+} from '../../services/DeliveryZoneService';
+import {
   MapPin,
   Compass,
   CheckCircle2,
@@ -291,7 +295,9 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
 
   // Level 2 Local State
   const [houseNo, setHouseNo] = useState<string>(initialAddress?.houseNo || '');
-  const [area, setArea] = useState<string>(initialAddress?.area || villageSuggestions[0] || 'সোবহানবাগ রোড');
+  const [area, setArea] = useState<string>(
+    initialAddress?.area ?? (userType === 'vendor' ? '' : (villageSuggestions[0] || 'সোবহানবাগ রোড'))
+  );
   const [showAreaDropdown, setShowAreaDropdown] = useState<boolean>(false);
   const [roadNo, setRoadNo] = useState<string>(initialAddress?.roadNo || '');
   const [landmark, setLandmark] = useState<string>(initialAddress?.landmark || landmarkSuggestions[0] || '');
@@ -349,15 +355,22 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
   );
 
   const [fullServiceAddress, setFullServiceAddress] = useState<string>(
-    initialAddress?.fullServiceAddress || autoFullAddress
+    initialAddress?.fullServiceAddress !== undefined
+      ? initialAddress.fullServiceAddress
+      : autoFullAddress
   );
   const [isFullAddressCustomized, setIsFullAddressCustomized] = useState<boolean>(
-    Boolean(initialAddress?.fullServiceAddress)
+    initialAddress?.fullServiceAddress !== undefined
   );
 
-  // Google Maps Location (Lat & Long)
-  const [latitude, setLatitude] = useState<number>(initialAddress?.latitude || 23.7461);
-  const [longitude, setLongitude] = useState<number>(initialAddress?.longitude || 90.3742);
+  // Google Maps Location (Lat & Long validated against current zone/district)
+  const initialValidatedCoords = resolveValidatedCoordinatesForZone(
+    initialAddress?.latitude,
+    initialAddress?.longitude,
+    { division, district, upazila }
+  );
+  const [latitude, setLatitude] = useState<number>(initialValidatedCoords.lat);
+  const [longitude, setLongitude] = useState<number>(initialValidatedCoords.lng);
   const [isGpsDetected, setIsGpsDetected] = useState<boolean>(false);
 
   // When division changes
@@ -380,6 +393,11 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
 
     const po = getUnionPostalCode(newDiv, newDist, newUpa, newUnion);
     setPostalCode(po);
+
+    const center = getZoneCenterCoordinates({ division: newDiv, district: newDist, upazila: newUpa });
+    setLatitude(center.lat);
+    setLongitude(center.lng);
+    setIsGpsDetected(false);
   };
 
   // When district changes
@@ -398,6 +416,11 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
 
     const po = getUnionPostalCode(division, newDist, newUpa, newUnion);
     setPostalCode(po);
+
+    const center = getZoneCenterCoordinates({ division, district: newDist, upazila: newUpa });
+    setLatitude(center.lat);
+    setLongitude(center.lng);
+    setIsGpsDetected(false);
   };
 
   // When upazila changes
@@ -412,6 +435,11 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
 
     const po = getUnionPostalCode(division, district, newUpa, newUnion);
     setPostalCode(po);
+
+    const center = getZoneCenterCoordinates({ division, district, upazila: newUpa });
+    setLatitude(center.lat);
+    setLongitude(center.lng);
+    setIsGpsDetected(false);
   };
 
   // When union changes
@@ -486,8 +514,9 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
         },
         (err) => {
           console.warn('GPS detection unavailable:', err.message);
-          setLatitude(23.7461);
-          setLongitude(90.3742);
+          const center = getZoneCenterCoordinates({ division, district, upazila });
+          setLatitude(center.lat);
+          setLongitude(center.lng);
         }
       );
     }
@@ -504,7 +533,7 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
       ward,
       userType,
       houseNo,
-      area: area || 'সোবহানবাগ',
+      area: area || (userType === 'vendor' ? '' : 'সোবহানবাগ'),
       roadNo,
       landmark,
       shopName: activeShopName,
@@ -530,7 +559,7 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
       unionName &&
       ward &&
       postalCode &&
-      fullServiceAddress &&
+      fullServiceAddress.trim().length > 0 &&
       latitude &&
       longitude
     );
@@ -1110,7 +1139,10 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
       {/* FULL SERVICE ADDRESS INPUT */}
       <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-1.5">
         <div className="flex items-center justify-between">
-          <label className="block text-[11px] font-bold text-neutral-800 dark:text-neutral-200">
+          <label
+            htmlFor="full-service-address-input"
+            className="block text-[11px] font-bold text-neutral-800 dark:text-neutral-200"
+          >
             {isBn ? 'পূর্ণাঙ্গ ডেলিভারি ও সার্ভিস ঠিকানা (Full Service Address) *' : 'Full Service Address *'}
           </label>
           <button
@@ -1150,15 +1182,36 @@ export const BDAddressPicker: React.FC<BDAddressPickerProps> = ({
         </div>
 
         <textarea
-          rows={2}
+          id="full-service-address-input"
+          name="fullServiceAddress"
+          rows={3}
           value={fullServiceAddress}
           onChange={(e) => {
             setFullServiceAddress(e.target.value);
             setIsFullAddressCustomized(true);
           }}
-          className="w-full text-xs font-medium bg-white dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-2xl p-3 text-neutral-900 dark:text-white focus:ring-2 focus:ring-emerald-500 shadow-xs leading-relaxed"
-          required
+          placeholder={
+            isBn
+              ? 'সম্পূর্ণ বাড়ি/দোকান নম্বর, রোড, বাজার, এলাকা, উপজেলা ও জেলা লিখুন...'
+              : 'Enter complete house/shop no, road, market, area, upazila and district...'
+          }
+          className={`w-full text-xs font-medium bg-white dark:bg-neutral-950 border rounded-2xl p-3 text-neutral-900 dark:text-white focus:ring-2 focus:ring-emerald-500 shadow-xs leading-relaxed resize-y min-h-[84px] ${
+            !fullServiceAddress.trim()
+              ? 'border-rose-400 dark:border-rose-700'
+              : 'border-neutral-300 dark:border-neutral-700'
+          }`}
+          required={required}
         />
+        {!fullServiceAddress.trim() && (
+          <p role="alert" className="text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1 pt-0.5">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {isBn
+                ? 'পূর্ণাঙ্গ ডেলিভারি ও সার্ভিস ঠিকানা প্রদান করা আবশ্যক। (Full Service Address is required.)'
+                : 'Full Service Address is required.'}
+            </span>
+          </p>
+        )}
       </div>
 
       {/* GOOGLE MAPS LOCATION (Lat & Long) */}

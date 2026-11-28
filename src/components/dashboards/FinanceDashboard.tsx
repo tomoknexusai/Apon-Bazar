@@ -113,7 +113,10 @@ export const FinanceDashboard: React.FC = () => {
 
   // Role Access & Multi-Tier RBAC Scoping
   const [simulatedRole, setSimulatedRole] = useState<UserRole | null>(null);
-  const effectiveRole: UserRole = simulatedRole || normalizeUserRole(currentUser?.primaryRole || currentUser?.role) || 'finance';
+  const effectiveRole: UserRole =
+    simulatedRole ||
+    normalizeUserRole(currentUser?.primaryRole || currentUser?.role || currentUser?.roles?.[0]) ||
+    'account_officer';
   const accessControl = useMemo(() => getFinancialAccessLevel(effectiveRole), [effectiveRole]);
 
   const handleVerifyPayment = (paymentId: string) => {
@@ -1341,7 +1344,7 @@ export const FinanceDashboard: React.FC = () => {
   // Dynamic Date Filtering & Scoped Metric Calculations
   // ----------------------------------------------------
   const totalSalesRevenue = useMemo(() => {
-    return sales.reduce((acc, s) => acc + s.totalAmount, 0) + 4820000;
+    return sales.reduce((acc, s) => acc + (s.totalAmount ?? s.finalSaleAmount ?? 0), 0) + 4820000;
   }, [sales]);
 
   const totalCOGS = useMemo(() => {
@@ -1414,14 +1417,20 @@ export const FinanceDashboard: React.FC = () => {
 
     // Role-specific scope coefficient
     let roleScopeFactor = 1.0;
-    if (accessControl.level === 'district_admin_scoped') {
+    if (accessControl.level === 'divisional_admin_scoped') {
+      roleScopeFactor = 0.45; // Scoped to assigned division
+    } else if (accessControl.level === 'district_admin_scoped') {
       roleScopeFactor = 0.28; // Scoped to assigned district
-    } else if (accessControl.level === 'operations_officer_scoped') {
+    } else if (accessControl.level === 'upazila_admin_scoped') {
       roleScopeFactor = 0.09; // Scoped to assigned Upazila hub
-    } else if (accessControl.level === 'delivery_man_scoped') {
+    } else if (accessControl.level === 'hr_officer_scoped') {
+      roleScopeFactor = 0.15; // Scoped to HR & payroll view
+    } else if (accessControl.level === 'delivery_rider_scoped') {
       roleScopeFactor = 0.025; // Scoped to own collections and earnings
-    } else if (accessControl.level === 'seller_dealer_scoped') {
+    } else if (accessControl.level === 'seller_scoped') {
       roleScopeFactor = 0.12; // Scoped to own store sales
+    } else if (accessControl.level === 'networker_scoped') {
+      roleScopeFactor = 0.05; // Scoped to own network commissions
     } else if (accessControl.level === 'customer_scoped') {
       roleScopeFactor = 0.003; // Scoped to own orders & payments
     }
@@ -1429,7 +1438,9 @@ export const FinanceDashboard: React.FC = () => {
     const scopedBaseSales = Math.round(totalSalesRevenue * roleScopeFactor);
     const scopedBaseExpenses = Math.round(
       totalExpenses *
-        (accessControl.level === 'customer_scoped' || accessControl.level === 'delivery_man_scoped'
+        (accessControl.level === 'customer_scoped' ||
+        accessControl.level === 'delivery_rider_scoped' ||
+        accessControl.level === 'networker_scoped'
           ? 0.001
           : roleScopeFactor)
     );
@@ -1488,17 +1499,23 @@ export const FinanceDashboard: React.FC = () => {
     if (accessControl.canAccessAllTabs) return true;
     if (tabKey === 'overview') return true;
 
-    if (accessControl.level === 'district_admin_scoped') {
+    if (accessControl.level === 'divisional_admin_scoped' || accessControl.level === 'district_admin_scoped') {
       return ['overview', 'sales_revenue', 'payments', 'settlements', 'commissions', 'refunds', 'reports'].includes(tabKey);
     }
-    if (accessControl.level === 'operations_officer_scoped') {
+    if (accessControl.level === 'upazila_admin_scoped') {
       return ['overview', 'settlements', 'payments', 'commissions', 'refunds'].includes(tabKey);
     }
-    if (accessControl.level === 'delivery_man_scoped') {
+    if (accessControl.level === 'hr_officer_scoped') {
+      return ['overview', 'expenses', 'commissions'].includes(tabKey);
+    }
+    if (accessControl.level === 'delivery_rider_scoped') {
       return ['overview', 'payments', 'settlements', 'commissions'].includes(tabKey);
     }
-    if (accessControl.level === 'seller_dealer_scoped') {
+    if (accessControl.level === 'seller_scoped') {
       return ['overview', 'sales_revenue', 'settlements', 'commissions', 'receivables_payables'].includes(tabKey);
+    }
+    if (accessControl.level === 'networker_scoped') {
+      return ['overview', 'commissions', 'payments'].includes(tabKey);
     }
     if (accessControl.level === 'customer_scoped') {
       return ['overview', 'payments', 'refunds'].includes(tabKey);
@@ -1526,16 +1543,18 @@ export const FinanceDashboard: React.FC = () => {
     { id: 'approval_queue', labelBn: 'মেকার-চেকার কিউ', labelEn: 'Maker-Checker Queue', icon: UserCheck, badge: totalPendingQueue }
   ];
 
-  // Permitted Role Simulation Quick-Switches for Demo & RBAC Compliance
+  // Permitted Role Simulation Quick-Switches for Approved 10 Roles
   const roleOptions: { role: UserRole; nameBn: string; nameEn: string; icon: string }[] = [
-    { role: 'founder', nameBn: '👑 ফাউন্ডার (Full Access)', nameEn: '👑 Founder (Full)', icon: '👑' },
-    { role: 'super_admin', nameBn: '🛡️ সুপার অ্যাডমিন (Full Access)', nameEn: '🛡️ Super Admin (Full)', icon: '🛡️' },
-    { role: 'finance', nameBn: '💼 ফিন্যান্স ও অ্যাকাউন্টস অফিসার', nameEn: '💼 Finance & Accounts Officer', icon: '💼' },
-    { role: 'district_admin', nameBn: '🏢 জেলা অ্যাডমিন (ঢাকা জোন)', nameEn: '🏢 District Admin (Dhaka)', icon: '🏢' },
-    { role: 'operations_partner', nameBn: '🏬 অপারেশনস অফিসার (মিরপুর)', nameEn: '🏬 Operations Officer (Hub)', icon: '🏬' },
-    { role: 'delivery_rider', nameBn: '🛵 ডেলিভারি ম্যান (হাসান জামিল)', nameEn: '🛵 Delivery Man (Rider)', icon: '🛵' },
-    { role: 'dealer', nameBn: '🏪 সেলার / ডিলার (সততা এগ্রো)', nameEn: '🏪 Seller / Dealer', icon: '🏪' },
-    { role: 'customer', nameBn: '👤 কাস্টমার (রাফসান আহমেদ)', nameEn: '👤 Customer View', icon: '👤' }
+    { role: 'super_admin', nameBn: 'সুপার এডমিন (Full Access)', nameEn: 'Super Admin (Full)', icon: '🛡️' },
+    { role: 'account_officer', nameBn: 'অ্যাকাউন্ট অফিসার (Full Access)', nameEn: 'Account Officer (Full)', icon: '💼' },
+    { role: 'divisional_admin', nameBn: 'বিভাগীয় এডমিন', nameEn: 'Divisional Admin', icon: '🏛️' },
+    { role: 'district_admin', nameBn: 'জেলা এডমিন (ঢাকা জোন)', nameEn: 'District Admin (Dhaka)', icon: '🏢' },
+    { role: 'upazila_admin', nameBn: 'উপজেলা এডমিন / অপারেশনাল অফিসার', nameEn: 'Upazila Admin / Operational Officer', icon: '🏬' },
+    { role: 'hr_officer', nameBn: 'এইচআর অফিসার', nameEn: 'HR Officer', icon: '👥' },
+    { role: 'delivery_rider', nameBn: 'ডেলিভারি রাইডার', nameEn: 'Delivery Rider', icon: '🛵' },
+    { role: 'seller', nameBn: 'সেলার', nameEn: 'Seller', icon: '🏪' },
+    { role: 'networker', nameBn: 'নেটওয়ার্কার', nameEn: 'Networker', icon: '🌐' },
+    { role: 'customer', nameBn: 'কাস্টমার', nameEn: 'Customer', icon: '👤' }
   ];
 
   return (
@@ -1578,7 +1597,7 @@ export const FinanceDashboard: React.FC = () => {
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   {isBn ? 'বর্তমান অ্যাক্টিভ রোল ও পারমিশন:' : 'Active Role & Financial Scope:'}
                 </span>
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-500 text-slate-950 shadow-sm">
+                <span className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-emerald-500 text-slate-950 shadow-sm">
                   {getRoleVisibleName(effectiveRole, language)}
                 </span>
               </div>
@@ -1593,9 +1612,9 @@ export const FinanceDashboard: React.FC = () => {
             {totalPendingQueue > 0 && accessControl.canApproveDisbursements && (
               <button
                 onClick={() => setActiveTab('approval_queue')}
-                className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-bold border border-amber-500/40 transition-all flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-bold border border-amber-500/40 transition-all flex items-center gap-1.5 tabular-nums whitespace-nowrap shrink-0"
               >
-                <Bell className="w-3.5 h-3.5 animate-bounce" />
+                <Bell className="w-3.5 h-3.5" />
                 <span>
                   {totalPendingQueue} {isBn ? 'টি অনুমোদন বাকি' : 'Pending Approvals'}
                 </span>
@@ -1667,7 +1686,7 @@ export const FinanceDashboard: React.FC = () => {
                   {!isPermitted && <Lock className="w-3 h-3 text-amber-500/80" />}
                   {typeof tab.badge === 'number' && tab.badge > 0 && isPermitted && (
                     <span
-                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums ${
                         isActive ? 'bg-slate-950 text-emerald-400' : 'bg-amber-500 text-slate-950'
                       }`}
                     >
@@ -1701,8 +1720,8 @@ export const FinanceDashboard: React.FC = () => {
                   </h3>
                   <p className="text-xs text-slate-300 leading-relaxed">
                     {isBn
-                      ? `আপনার বর্তমান ভূমিকা (${getRoleVisibleName(effectiveRole, 'bn')}) অনুযায়ী এই মডিউলের কোম্পানি-ব্যাপী তথ্য প্রদর্শনের অনুমতি নেই। সিকিউরিটি পলিসি অনুযায়ী শুধুমাত্র ফাউন্ডার, সুপার অ্যাডমিন এবং অর্পিত ফিন্যান্স অফিসার সার্বিক ট্রেজারি ও লেজার দেখতে পারেন।`
-                      : `Under Apon Bazar security governance, universal ledger & treasury management is restricted to authorized Founder, Super Admin, and Finance Officers. Your role (${getRoleVisibleName(effectiveRole, 'en')}) is isolated to authorized scoped operations.`}
+                      ? `আপনার বর্তমান ভূমিকা (${getRoleVisibleName(effectiveRole, 'bn')}) অনুযায়ী এই মডিউলের কোম্পানি-ব্যাপী তথ্য প্রদর্শনের অনুমতি নেই। সিকিউরিটি পলিসি অনুযায়ী শুধুমাত্র সুপার অ্যাডমিন এবং অর্পিত অ্যাকাউন্ট অফিসার সার্বিক ট্রেজারি ও লেজার দেখতে পারেন।`
+                      : `Under Apon Bazar security governance, universal ledger & treasury management is restricted to authorized Super Admin and Account Officers. Your role (${getRoleVisibleName(effectiveRole, 'en')}) is isolated to authorized scoped operations.`}
                   </p>
                   <div className="pt-2 flex items-center justify-center gap-3">
                     <button
@@ -1712,10 +1731,10 @@ export const FinanceDashboard: React.FC = () => {
                       {isBn ? 'অনুমোদিত ড্যাশবোর্ড ওভারভিউতে ফিরুন' : 'Return to Permitted Overview'}
                     </button>
                     <button
-                      onClick={() => setSimulatedRole('finance')}
+                      onClick={() => setSimulatedRole('account_officer')}
                       className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border border-slate-700 transition-all"
                     >
-                      {isBn ? 'ফিন্যান্স অফিসার হিসেবে দেখুন' : 'Switch to Finance Officer'}
+                      {isBn ? 'অ্যাকাউন্ট অফিসার হিসেবে দেখুন' : 'Switch to Account Officer'}
                     </button>
                   </div>
                 </div>

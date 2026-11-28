@@ -70,19 +70,19 @@ export interface RegistrationExecutionResult {
 
 export class CustomerRegistrationService {
   /**
-   * Non-mutating preview of the next Customer & Networker ID (AponCN-XXXXXX) for forms.
+   * Non-mutating preview of the next Customer ID (AponCN-XXXXXX) for forms.
    * Does not increment or burn the sequence counter.
    */
   static previewUniqueCustomerId(existingUsers: UserProfile[]): string {
-    return UniqueIdService.previewNextUniqueId('customer_networker', existingUsers);
+    return UniqueIdService.previewNextUniqueId('customer', existingUsers);
   }
 
   /**
-   * Generates a permanent unique Customer & Networker ID in format AponCN-000001
+   * Generates a permanent unique Customer ID in format AponCN-000001
    * Concurrency-safe atomic generation, never reused, sequence never resets.
    */
   static generateUniqueCustomerId(existingUsers: UserProfile[]): string {
-    return UniqueIdService.generateNextUniqueId('customer_networker', undefined, existingUsers);
+    return UniqueIdService.generateNextUniqueId('customer', undefined, existingUsers);
   }
 
   /**

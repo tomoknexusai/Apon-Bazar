@@ -1,26 +1,26 @@
 /**
  * Role-Based Unique ID System Service for Apon Bazar
- * 
- * Rules:
- * Exactly 8 Final Roles:
- * 1. Customer & Networker   -> Prefix: AponCN-  (e.g. AponCN-000001)
- * 2. Operation Officer       -> Prefix: AponOO-  (e.g. AponOO-000001)
- * 3. Vendor / Dealer / Shop  -> Prefix: AponVDS- (e.g. AponVDS-000001) [Business Type: Vendor | Dealer | Shop]
- * 4. Rider                   -> Prefix: AponR-   (e.g. AponR-000001)
- * 5. Admin                   -> Prefix: AponA-   (e.g. AponA-000001)
- * 6. Super Admin             -> Prefix: AponSA-  (e.g. AponSA-000001)
- * 7. Account Officer         -> Prefix: AponAO-  (e.g. AponAO-000001)
- * 8. HR                      -> Prefix: AponHR-  (e.g. AponHR-000001)
- * 
+ *
+ * Strictly enforces the 10 Approved Roles:
+ * 1. Super Admin                         -> Prefix: AponSA-  (e.g. AponSA-000001)
+ * 2. Divisional Admin                    -> Prefix: AponDA-  (e.g. AponDA-000001)
+ * 3. District Admin                      -> Prefix: AponDTA- (e.g. AponDTA-000001)
+ * 4. Upazila Admin / Operational Officer -> Prefix: AponOO-  (e.g. AponOO-000001)
+ * 5. HR Officer                          -> Prefix: AponHR-  (e.g. AponHR-000001)
+ * 6. Account Officer                     -> Prefix: AponAO-  (e.g. AponAO-000001)
+ * 7. Delivery Rider                      -> Prefix: AponR-   (e.g. AponR-000001)
+ * 8. Seller                              -> Prefix: AponVDS- (e.g. AponVDS-000001)
+ * 9. Customer                            -> Prefix: AponCN-  (e.g. AponCN-000001) or AB-10000000XX
+ * 10. Networker                          -> Prefix: AponNW-  (e.g. AponNW-000001) or AB-10000000XX
+ *
  * Sequence Rule:
  * - Always 6 digits, padded with leading zeros (e.g. 000001).
  * - Independent monotonic sequence per role.
- * - Concurrency-safe atomic generation.
  * - Permanent: Never reused, deleted accounts never release their ID, sequence never resets.
- * - Changing Business Type for Vendor/Dealer/Shop does NOT change the Unique ID.
+ * - Existing already-issued permanent IDs (Apon*, AB-*) are always preserved intact.
  */
 
-import { FinalRole, BusinessType, FINAL_ROLE_DEFINITIONS, UserProfile } from '../types';
+import { APPROVED_ROLES, FinalRole, BusinessType, FINAL_ROLE_DEFINITIONS, UserProfile } from '../types';
 
 export interface AllocatedIdRecord {
   uniqueId: string;
@@ -58,31 +58,68 @@ function writeStorageItem(key: string, value: string): void {
   }
 }
 
+function createEmptySequences(): Record<FinalRole, number> {
+  return {
+    managing_director: 0,
+    super_admin: 0,
+    divisional_admin: 0,
+    district_admin: 0,
+    upazila_admin: 0,
+    hr_officer: 0,
+    account_officer: 0,
+    customer_care: 0,
+    delivery_rider: 0,
+    seller: 0,
+    customer: 0,
+    networker: 0
+  };
+}
+
 export class UniqueIdService {
   /**
-   * Normalizes any input role string (including legacy roles) to one of the 8 final canonical roles.
+   * Normalizes any input role string (including legacy roles) to one of the 12 approved roles.
+   * CRITICAL: managing_director and super_admin remain strictly separated.
    */
   static normalizeToFinalRole(roleInput?: string | null): FinalRole {
-    if (!roleInput) return 'customer_networker';
+    if (!roleInput) return 'customer';
     const r = roleInput.toLowerCase().trim();
 
     switch (r) {
+      case 'managing_director':
+      case 'managing-director':
+      case 'managing director':
+      case 'md':
+        return 'managing_director';
+
       case 'super_admin':
       case 'super-admin':
       case 'super admin':
       case 'founder':
       case 'superadmin':
       case 'sadmin':
+      case 'owner':
         return 'super_admin';
 
-      case 'admin':
+      case 'divisional_admin':
+      case 'divisional-admin':
+      case 'divisional admin':
+      case 'division_admin':
+        return 'divisional_admin';
+
       case 'district_admin':
       case 'district-admin':
       case 'district admin':
+      case 'admin':
       case 'sub_admin':
       case 'administrator':
-        return 'admin';
+      case 'system_admin':
+      case 'sysadmin':
+        return 'district_admin';
 
+      case 'upazila_admin':
+      case 'upazila-admin':
+      case 'upazila admin':
+      case 'upazila admin / operational officer':
       case 'operations_officer':
       case 'operations-officer':
       case 'operations officer':
@@ -90,9 +127,20 @@ export class UniqueIdService {
       case 'operations-partner':
       case 'operation_officer':
       case 'operation officer':
+      case 'operational_officer':
+      case 'operational officer':
       case 'ops_partner':
       case 'ops':
-        return 'operations_officer';
+        return 'upazila_admin';
+
+      case 'hr_officer':
+      case 'hr-officer':
+      case 'hr officer':
+      case 'hr':
+      case 'hr_manager':
+      case 'human_resources':
+      case 'human-resources':
+        return 'hr_officer';
 
       case 'account_officer':
       case 'account-officer':
@@ -101,49 +149,63 @@ export class UniqueIdService {
       case 'finance':
       case 'finance_officer':
       case 'finance-officer':
+      case 'finance_manager':
       case 'accounts':
       case 'accountant':
+      case 'cfo':
         return 'account_officer';
 
-      case 'rider':
+      case 'customer_care':
+      case 'customer-care':
+      case 'customer care':
+      case 'customer_care_officer':
+      case 'customer-care-officer':
+      case 'customer care officer':
+      case 'support':
+      case 'support_agent':
+      case 'customer_support':
+      case 'call_center':
+        return 'customer_care';
+
       case 'delivery_rider':
       case 'delivery-rider':
       case 'delivery rider':
+      case 'rider':
       case 'delivery_man':
       case 'delivery-man':
       case 'delivery man':
       case 'deliveryman':
       case 'courier':
-        return 'rider';
+        return 'delivery_rider';
 
+      case 'seller':
       case 'vendor_dealer_shop':
       case 'vendor-dealer-shop':
       case 'vds':
       case 'vendor':
       case 'dealer':
       case 'shop':
-      case 'seller':
       case 'merchant':
       case 'shopkeeper':
       case 'store_owner':
-        return 'vendor_dealer_shop';
+        return 'seller';
 
-      case 'hr':
-      case 'hr_manager':
-      case 'hr_officer':
-      case 'hr officer':
-      case 'human_resources':
-      case 'human-resources':
-        return 'hr';
-
-      case 'customer_networker':
-      case 'customer-networker':
-      case 'customer':
+      case 'networker':
       case 'network_member':
       case 'network-member':
-      case 'networker':
+      case 'network':
+      case 'affiliate':
+        return 'networker';
+
+      case 'customer':
+      case 'customer_networker':
+      case 'customer-networker':
+      case 'buyer':
+      case 'user':
+      case 'client':
+      case 'general':
       default:
-        return 'customer_networker';
+        return 'customer';
     }
   }
 
@@ -168,35 +230,31 @@ export class UniqueIdService {
    * Gets current stored sequences map.
    */
   private static getStoredSequences(): Record<FinalRole, number> {
+    const base = createEmptySequences();
     try {
       const saved = readStorageItem(STORAGE_SEQUENCES_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         return {
-          customer_networker: parsed.customer_networker || 0,
-          operations_officer: parsed.operations_officer || 0,
-          vendor_dealer_shop: parsed.vendor_dealer_shop || 0,
-          rider: parsed.rider || 0,
-          admin: parsed.admin || 0,
+          managing_director: parsed.managing_director || 0,
           super_admin: parsed.super_admin || 0,
+          divisional_admin: parsed.divisional_admin || 0,
+          district_admin: parsed.district_admin || parsed.admin || 0,
+          upazila_admin: parsed.upazila_admin || parsed.operations_officer || 0,
+          hr_officer: parsed.hr_officer || parsed.hr || 0,
           account_officer: parsed.account_officer || 0,
-          hr: parsed.hr || 0
+          customer_care: parsed.customer_care || 0,
+          delivery_rider: parsed.delivery_rider || parsed.rider || 0,
+          seller: parsed.seller || parsed.vendor_dealer_shop || 0,
+          customer: parsed.customer || parsed.customer_networker || 0,
+          networker: parsed.networker || 0
         };
       }
     } catch (e) {
       console.error('Error reading unique ID sequences', e);
     }
 
-    return {
-      customer_networker: 0,
-      operations_officer: 0,
-      vendor_dealer_shop: 0,
-      rider: 0,
-      admin: 0,
-      super_admin: 0,
-      account_officer: 0,
-      hr: 0
-    };
+    return base;
   }
 
   /**
@@ -274,7 +332,6 @@ export class UniqueIdService {
 
   /**
    * Pure non-mutating preview of the next Unique ID for UI display in registration forms.
-   * NEVER increments stored sequences and NEVER writes to allocated registry.
    */
   static previewNextUniqueId(
     roleInput: string,
@@ -291,7 +348,6 @@ export class UniqueIdService {
 
   /**
    * Concurrency-safe atomic generation of the next Unique ID for a role.
-   * Guarantees 6-digit zero padding and non-reuse.
    */
   static generateNextUniqueId(
     roleInput: string,
@@ -307,7 +363,6 @@ export class UniqueIdService {
 
     const maxNum = this.computeMaxSequenceForRole(finalRole, sequences, allocated, existingUsers);
 
-    // Increment atomically and skip any unlikely collision
     let nextNum = maxNum + 1;
     let formattedId = `${prefix}${nextNum.toString().padStart(6, '0')}`;
     while (allocated[formattedId]) {
@@ -315,16 +370,14 @@ export class UniqueIdService {
       formattedId = `${prefix}${nextNum.toString().padStart(6, '0')}`;
     }
 
-    // Update sequence
     sequences[finalRole] = nextNum;
     this.saveStoredSequences(sequences);
 
-    // Record into allocated registry
     allocated[formattedId] = {
       uniqueId: formattedId,
       userId: userId || `usr-${Date.now()}`,
       role: finalRole,
-      businessType: finalRole === 'vendor_dealer_shop' ? businessType || 'Dealer' : undefined,
+      businessType: finalRole === 'seller' ? businessType || 'Dealer' : undefined,
       allocatedAt: new Date().toISOString(),
       status: 'active'
     };
@@ -380,7 +433,7 @@ export class UniqueIdService {
       allocated[uniqueId] = {
         uniqueId,
         userId,
-        role: this.parseUniqueId(uniqueId).role || 'customer_networker',
+        role: this.parseUniqueId(uniqueId).role || 'customer',
         allocatedAt: new Date().toISOString(),
         status: 'deleted'
       };
@@ -389,12 +442,12 @@ export class UniqueIdService {
   }
 
   /**
-   * Validates if a string adheres strictly to the Apon Unique ID format:
-   * e.g. AponCN-000001, AponVDS-000145
+   * Validates if a string adheres strictly to an issued Apon Unique ID format.
+   * Supports both legacy prefixes (AponCN, AponA, etc.) and new 10-role prefixes (AponDA, AponDTA, AponNW).
    */
   static isUniqueIdValid(id?: string | null): boolean {
     if (!id) return false;
-    const regex = /^Apon(CN|OO|VDS|R|A|SA|AO|HR)-\d{6}$/;
+    const regex = /^Apon(CN|NW|OO|VDS|R|A|DA|DTA|SA|MD|AO|HR|CC)-\d{6}$/;
     return regex.test(id.trim());
   }
 
@@ -416,9 +469,12 @@ export class UniqueIdService {
     const prefix = parts[0] + '-';
     const seq = parseInt(parts[1], 10);
 
-    const matchRole = (Object.keys(FINAL_ROLE_DEFINITIONS) as FinalRole[]).find(
+    let matchRole = APPROVED_ROLES.find(
       (r) => FINAL_ROLE_DEFINITIONS[r].prefix === prefix
     );
+    if (!matchRole && prefix === 'AponA-') {
+      matchRole = 'district_admin';
+    }
 
     return {
       isValid: true,
@@ -429,9 +485,8 @@ export class UniqueIdService {
   }
 
   /**
-   * Safely migrates an existing list of users to assign permanent Role-Based Unique IDs.
-   * If a user already has a valid Apon Unique ID, it is preserved without mutating input objects.
-   * Preserves historical orders, referrals, and passwords.
+   * Safely migrates an existing list of users to assign permanent Role-Based Unique IDs
+   * while normalizing role labels to the 10 approved roles and preserving existing permanent IDs.
    */
   static migrateUsers(users: UserProfile[]): { updatedUsers: UserProfile[]; modifiedCount: number } {
     let modifiedCount = 0;
@@ -440,7 +495,6 @@ export class UniqueIdService {
     const seenValidIds = new Set<string>();
     const isAbId = (val?: string | null) => !!val && /^AB-\d{10,}$/i.test(val.trim());
 
-    // First pass: register all already valid, non-duplicate Apon IDs or AB- IDs without mutating input array
     const resolvedCandidates = users.map((u) => {
       const abExisting = [u.customerId, u.binaryCompanyId, u.aponUniqueId, u.permanentMemberId].find(
         (id) => isAbId(id)
@@ -466,7 +520,7 @@ export class UniqueIdService {
             uniqueId: candidate,
             userId: u.id,
             role: parsed.role,
-            businessType: u.businessType || (parsed.role === 'vendor_dealer_shop' ? 'Dealer' : undefined),
+            businessType: u.businessType || (parsed.role === 'seller' ? 'Dealer' : undefined),
             allocatedAt: prevRecord?.allocatedAt || u.createdAt || new Date().toISOString(),
             status:
               prevRecord?.status === 'deleted'
@@ -484,13 +538,13 @@ export class UniqueIdService {
     this.saveStoredSequences(sequences);
     this.saveAllocatedIds(allocated);
 
-    // Second pass: assign IDs to users missing one
     const updatedUsers = users.map((u, idx) => {
       const existingValidId = resolvedCandidates[idx];
       const finalRole = this.normalizeToFinalRole(u.finalRole || u.primaryRole);
       let bType = u.businessType;
-      if (finalRole === 'vendor_dealer_shop' && !bType) {
-        bType = u.primaryRole === 'vendor' ? 'Vendor' : (u.primaryRole as string) === 'shop' ? 'Shop' : 'Dealer';
+      if (finalRole === 'seller' && !bType) {
+        const rawRole = String(u.primaryRole || '').toLowerCase();
+        bType = rawRole === 'vendor' ? 'Vendor' : rawRole === 'shop' ? 'Shop' : 'Dealer';
       }
 
       if (existingValidId) {
@@ -512,7 +566,10 @@ export class UniqueIdService {
           ...u,
           aponUniqueId: existingValidId,
           permanentMemberId: existingValidId,
-          customerId: finalRole === 'customer_networker' ? (u.customerId && isAbId(u.customerId) ? u.customerId : existingValidId) : u.customerId,
+          customerId:
+            finalRole === 'customer' || finalRole === 'networker'
+              ? (u.customerId && isAbId(u.customerId) ? u.customerId : existingValidId)
+              : u.customerId,
           finalRole,
           businessType: bType
         };
@@ -525,7 +582,7 @@ export class UniqueIdService {
         ...u,
         aponUniqueId: newId,
         permanentMemberId: newId,
-        customerId: finalRole === 'customer_networker' ? newId : u.customerId,
+        customerId: finalRole === 'customer' || finalRole === 'networker' ? newId : u.customerId,
         finalRole,
         businessType: bType
       };
@@ -535,7 +592,7 @@ export class UniqueIdService {
   }
 
   /**
-   * Fast indexed search of users by Unique ID.
+   * Fast indexed search of users by Unique ID, Name, Mobile, or Email.
    */
   static searchUsersByUniqueId(users: UserProfile[], query: string): UserProfile[] {
     if (!query || !query.trim()) return users;
@@ -557,7 +614,7 @@ export class UniqueIdService {
   }
 
   /**
-   * Changes the Business Type for Vendor / Dealer / Shop.
+   * Changes the Business Type for Seller (Vendor / Dealer / Shop).
    * STRICT RULE: The Unique ID (e.g. AponVDS-000145) MUST NOT CHANGE.
    */
   static updateBusinessType(
@@ -565,7 +622,7 @@ export class UniqueIdService {
     newBusinessType: BusinessType
   ): UserProfile {
     const finalRole = this.normalizeToFinalRole(user.finalRole || user.primaryRole);
-    if (finalRole !== 'vendor_dealer_shop') {
+    if (finalRole !== 'seller') {
       return user;
     }
 
@@ -584,10 +641,10 @@ export class UniqueIdService {
     return {
       ...user,
       businessType: newBusinessType,
-      // Retain the existing permanent AponVDS ID
       aponUniqueId: retainedId,
       permanentMemberId: retainedId,
       updatedAt: new Date().toISOString()
     };
   }
 }
+

@@ -13,7 +13,7 @@ import { Product, ProductVariant } from '../../types';
 import { ProductImageUploader } from './ProductImageUploader';
 import { ClothingVariantManager } from './ClothingVariantManager';
 import { isClothingCategory } from '../../lib/deliveryWeightCalculator';
-import { isImmutableSuperAdmin } from '../../lib/rbac';
+import { isImmutableSuperAdmin, normalizeUserRole } from '../../lib/rbac';
 import { ProductVatPricingSection, ProductVatPricingValues } from './ProductVatPricingSection';
 import { resolveProductVatPricing, getStoredGlobalVatSettings, round2 } from '../../lib/vatPricingEngine';
 import {
@@ -51,8 +51,7 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
   // Super Admin Authorization Gate
   const isSuperAdmin = Boolean(
     currentUser && (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole || currentUser.role) === 'super_admin' ||
       isImmutableSuperAdmin(currentUser)
     )
   );
@@ -86,9 +85,7 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
 
   // Step 8: Images
   const [images, setImages] = useState<string[]>(
-    editProductData?.images && editProductData.images.length > 0
-      ? editProductData.images
-      : ['https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800']
+    editProductData?.images && editProductData.images.length > 0 ? editProductData.images : []
   );
   const [newImageUrl, setNewImageUrl] = useState('');
 
@@ -171,11 +168,7 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
         setTitleBn(editProductData.titleBn || '');
         setTitle(editProductData.title || '');
         setDescriptionBn(editProductData.descriptionBn || editProductData.description || '');
-        setImages(
-          editProductData.images && editProductData.images.length > 0
-            ? editProductData.images
-            : ['https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800']
-        );
+        setImages(editProductData.images && editProductData.images.length > 0 ? editProductData.images : []);
         setUnit(editProductData.unit || 'kg');
         setStock(editProductData.stock ?? editProductData.stockQuantity ?? 50);
         setMrp(editProductData.mrp ?? 1000);
@@ -211,7 +204,7 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
         setTitleBn('');
         setTitle('');
         setDescriptionBn('');
-        setImages(['https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800']);
+        setImages([]);
         setUnit('kg');
         setStock(50);
         setMrp(1000);
@@ -406,8 +399,12 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
       return;
     }
 
-    const userRole = currentUser?.primaryRole || currentUser?.roles?.[0] || 'customer';
-    const isAutoApproved = userRole === 'admin' || userRole === 'super_admin' || userRole === 'operations_partner';
+    const userRole = normalizeUserRole(currentUser?.primaryRole || currentUser?.roles?.[0]);
+    const isAutoApproved =
+      userRole === 'super_admin' ||
+      userRole === 'divisional_admin' ||
+      userRole === 'district_admin' ||
+      userRole === 'upazila_admin';
     const initialApprovalStatus: 'Pending' | 'Approved' = isAutoApproved ? 'Approved' : 'Pending';
 
     const payload: Omit<Product, 'id' | 'createdAt' | 'reviews' | 'reviewsCount' | 'rating'> = {
@@ -421,7 +418,7 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
       brandName: brandObj ? brandObj.name : 'Generic',
       sku: editProductData?.sku || `GBBD-${Math.floor(1000 + Math.random() * 9000)}`,
       barcode: editProductData?.barcode || `8809123${Math.floor(1000 + Math.random() * 9000)}`,
-      images: images.length > 0 ? images : ['https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800'],
+      images: images.length > 0 ? images : [],
       description: descriptionBn || title,
       descriptionBn,
       mrp: numMrp,
@@ -515,7 +512,7 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
                 <Layers className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 <span>ডিপেন্ডেন্ট ক্যাটালগ সিলেকশন (Category ➔ Subcategory ➔ Brand ➔ Warehouse)</span>
               </h3>
-              <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold rounded-full">
+              <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold rounded-md">
                 Strict Automatic Flow
               </span>
             </div>
@@ -710,7 +707,7 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
                 <span>৬ ও ৭. মূল্য নির্ধারণ এবং ডিসকাউন্ট কনফিগারেশন (Pricing & Discount Configuration)</span>
               </h3>
               <div className="flex items-center gap-1.5">
-                <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border flex items-center gap-1 ${
+                <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border flex items-center gap-1 tabular-nums ${
                   isOverrideDiscount && isSuperAdmin
                     ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
                     : applicableDiscountInfo.scope === 'category'
@@ -1204,7 +1201,7 @@ export const ProductEntryModal: React.FC<ProductEntryModalProps> = ({
                     subCategory,
                     requestedByUserId: currentUser?.id || 'guest',
                     requestedByUserName: currentUser?.fullName || 'Dealer User',
-                    requestedByUserRole: currentUser?.primaryRole || 'dealer'
+                    requestedByUserRole: normalizeUserRole(currentUser?.primaryRole || 'seller')
                   });
 
                   if (res.success) {

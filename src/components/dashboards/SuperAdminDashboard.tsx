@@ -503,10 +503,10 @@ export const SuperAdminDashboard: React.FC = () => {
                     <span>{t('totalUsers')}</span>
                     <Users className="w-4 h-4 text-[#157347]" />
                   </div>
-                  <p className="text-2xl font-black text-[#157347] mt-2">
+                  <p className="text-2xl font-black text-[#157347] mt-2 font-mono tabular-nums">
                     {allUsers.length}
                   </p>
-                  <span className="text-[10px] text-emerald-800 font-medium">৬ টি পৃথক রোল সক্রিয়</span>
+                  <span className="text-[10px] text-emerald-800 font-medium">১০ টি অনুমোদিত রোল সক্রিয়</span>
                 </div>
 
                 <div className="bg-white border border-[#C8E6C9] p-4 rounded-2xl shadow-xs">
@@ -514,7 +514,7 @@ export const SuperAdminDashboard: React.FC = () => {
                     <span>{t('tomokReserve')}</span>
                     <Database className="w-4 h-4 text-[#157347]" />
                   </div>
-                  <p className="text-2xl font-black text-[#157347] mt-2 font-mono">
+                  <p className="text-2xl font-black text-[#157347] mt-2 font-mono tabular-nums">
                     {(totalTomok ?? 0).toLocaleString()}
                   </p>
                   <span className="text-[10px] text-neutral-500">টোকেন টিকার: {systemSettings.tokenName}</span>
@@ -554,7 +554,7 @@ export const SuperAdminDashboard: React.FC = () => {
                         সুপার এডমিন নিরাপত্তা প্রোফাইল (Immutable ID)
                       </h2>
                     </div>
-                    <span className="px-2 py-0.5 bg-[#E8F5E9] text-[#157347] font-mono text-[10px] font-bold rounded-full border border-[#A5D6A7]">
+                    <span className="px-2 py-0.5 bg-[#E8F5E9] text-[#157347] font-mono text-[10px] font-bold rounded-md border border-[#A5D6A7]">
                       RLS PROTECTED
                     </span>
                   </div>

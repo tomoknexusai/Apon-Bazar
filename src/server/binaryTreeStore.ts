@@ -41,6 +41,7 @@ import {
 } from '../lib/binaryBlankPositionEngine';
 import { dispatchRegistrationConfirmationEmail } from './emailService';
 import { createCrossProcessLock } from './fileLock';
+import { normalizeUserRole } from '../lib/rbac';
 
 export interface PersistedBinaryStorePayload {
   treeState: BinaryTreePersistenceState;
@@ -376,7 +377,8 @@ export function createBinaryTreeStore(customStorePath?: string) {
           };
         }
 
-        const role = (req.requestorRole || '').trim().toLowerCase();
+        const rawRole = (req.requestorRole || '').trim().toLowerCase();
+        const role = rawRole ? normalizeUserRole(rawRole) : '';
         const userId = (req.requestorUserId || '').trim();
 
         if (!userId || userId === 'guest' || !role) {
@@ -409,7 +411,7 @@ export function createBinaryTreeStore(customStorePath?: string) {
           nodes.some((n) => n.userId === userId && n.userId !== 'usr-company-root');
 
         const isAdmin =
-          (role === 'super_admin' || role === 'admin') &&
+          (role === 'super_admin' || role === 'divisional_admin' || role === 'district_admin') &&
           (isKnownAdminAccount || !isNonAdminMemberAccount);
 
         const targetNode = findBinaryTreeNodeById(nodes, cleanTarget, mappings);

@@ -1,14 +1,47 @@
 /**
- * Role-Based Access Control (RBAC) Validation & Enforcement Engine
- * Project: ঘরের বাজার বিডি (Ghorer Bazar BD)
+ * Role-Based Access Control (RBAC) Validation & Granular Permission Engine
+ * Project: APON BAZAR (আপন বাজার)
+ *
+ * Strictly enforces ONLY the 12 Approved Roles:
+ * 1. managing_director (Separate executive role)
+ * 2. super_admin (Immutable technical/security governance root)
+ * 3. divisional_admin
+ * 4. district_admin
+ * 5. upazila_admin (Upazila Admin / Operational Officer)
+ * 6. hr_officer
+ * 7. account_officer
+ * 8. customer_care
+ * 9. delivery_rider
+ * 10. seller
+ * 11. customer
+ * 12. networker
  */
 
-import { UserRole, UserProfile, FIXED_SUPER_ADMIN_ID, FIXED_FOUNDER_ID } from '../types';
+import {
+  APPROVED_ROLES,
+  UserRole,
+  UserProfile,
+  FIXED_SUPER_ADMIN_ID,
+  FIXED_FOUNDER_ID,
+  GovernanceResourceKey,
+  PermissionAction,
+  ResourcePermissionFlags,
+  GovernancePermissionOverride,
+  FinancialAccessLevel
+} from '../types';
 
-export { FIXED_SUPER_ADMIN_ID, FIXED_FOUNDER_ID };
+export { APPROVED_ROLES, FIXED_SUPER_ADMIN_ID, FIXED_FOUNDER_ID };
 
 /**
- * Checks if a given ID or profile is the fixed immutable Super Admin or Founder
+ * Checks whether a value is strictly one of the 12 approved roles
+ */
+export function isApprovedRole(role: unknown): role is UserRole {
+  return typeof role === 'string' && (APPROVED_ROLES as string[]).includes(role);
+}
+
+/**
+ * Checks if a given ID or profile is the fixed immutable Super Admin.
+ * Managing Director is NEVER equated to the immutable Super Admin root.
  */
 export function isImmutableSuperAdmin(userOrId: string | UserProfile | undefined | null): boolean {
   if (!userOrId) return false;
@@ -30,13 +63,12 @@ export function isImmutableSuperAdmin(userOrId: string | UserProfile | undefined
     idMatch === 'USR-FOUNDER-01' ||
     permMatch === FIXED_SUPER_ADMIN_ID ||
     permMatch === FIXED_FOUNDER_ID ||
-    userOrId.primaryRole === 'super_admin' ||
-    userOrId.primaryRole === 'founder'
+    normalizeUserRole(userOrId.primaryRole) === 'super_admin'
   );
 }
 
 /**
- * Validates that an operation cannot mutate or delete the immutable Super Admin or Founder
+ * Validates that an operation cannot mutate, delete, or convert the immutable Super Admin
  */
 export function validateSuperAdminImmutability(
   targetId: string,
@@ -53,115 +85,125 @@ export function validateSuperAdminImmutability(
 }
 
 /**
- * Role Permission Matrix
- * Maps each UserRole to the list of dashboard views they are permitted to access.
+ * Dashboard navigation role map for the 12 approved roles.
+ * Note: Super Admin and Managing Director have separate dashboards and responsibilities.
  */
 export const ROLE_PERMISSIONS: Record<UserRole, UserRole[]> = {
-  founder: [
-    'founder',
-    'super_admin',
-    'admin',
+  super_admin: APPROVED_ROLES.filter((r) => r !== 'managing_director'),
+  managing_director: [
+    'managing_director',
+    'divisional_admin',
     'district_admin',
+    'upazila_admin',
+    'hr_officer',
     'account_officer',
-    'finance',
-    'finance_officer',
-    'hr',
-    'customer_networker',
-    'customer',
-    'network_member',
-    'vendor_dealer_shop',
-    'vendor',
-    'dealer',
-    'operations_partner',
-    'operations_officer',
-    'rider',
+    'customer_care',
     'delivery_rider',
-    'delivery_man'
+    'seller',
+    'networker',
+    'customer'
   ],
-  super_admin: [
-    'founder',
-    'super_admin',
-    'admin',
-    'district_admin',
-    'account_officer',
-    'finance',
-    'finance_officer',
-    'hr',
-    'customer_networker',
-    'customer',
-    'network_member',
-    'vendor_dealer_shop',
-    'vendor',
-    'dealer',
-    'operations_partner',
-    'operations_officer',
-    'rider',
-    'delivery_rider',
-    'delivery_man'
-  ],
-  account_officer: ['account_officer', 'finance', 'finance_officer', 'customer'],
-  finance: ['finance', 'finance_officer', 'account_officer', 'customer'],
-  finance_officer: ['finance', 'finance_officer', 'account_officer', 'customer'],
-  hr: ['hr', 'customer'],
-  admin: ['admin', 'district_admin', 'customer'],
-  district_admin: ['district_admin', 'admin', 'customer'],
-  vendor_dealer_shop: ['vendor_dealer_shop', 'dealer', 'vendor', 'customer'],
-  dealer: ['dealer', 'vendor', 'vendor_dealer_shop', 'customer'],
-  vendor: ['vendor', 'dealer', 'vendor_dealer_shop', 'customer'],
-  operations_partner: ['operations_partner', 'operations_officer', 'customer'],
-  operations_officer: ['operations_officer', 'operations_partner', 'customer'],
-  rider: ['rider', 'delivery_rider', 'delivery_man', 'customer'],
-  delivery_rider: ['delivery_rider', 'delivery_man', 'rider', 'customer'],
-  delivery_man: ['delivery_rider', 'delivery_man', 'rider', 'customer'],
-  customer_networker: ['customer_networker', 'customer', 'network_member'],
-  network_member: ['customer', 'network_member', 'customer_networker'],
-  customer: ['customer', 'customer_networker']
+  divisional_admin: ['divisional_admin', 'customer'],
+  district_admin: ['district_admin', 'customer'],
+  upazila_admin: ['upazila_admin', 'customer'],
+  hr_officer: ['hr_officer', 'customer'],
+  account_officer: ['account_officer', 'customer'],
+  customer_care: ['customer_care', 'customer'],
+  delivery_rider: ['delivery_rider', 'customer'],
+  seller: ['seller', 'customer'],
+  networker: ['networker', 'customer'],
+  customer: ['customer']
 };
 
 /**
- * Normalizes role string to canonical UserRole
+ * Normalizes any raw/legacy role string to one of strictly the 12 approved UserRoles.
+ * CRITICAL: managing_director and super_admin are NEVER merged or cross-converted.
  */
 export function normalizeUserRole(role: string | UserRole | undefined | null): UserRole {
   if (!role) return 'customer';
-  const clean = role.toLowerCase().trim();
+  const clean = String(role).toLowerCase().trim();
+
   if (
-    clean === 'founder' ||
-    clean === 'owner' ||
     clean === 'managing_director' ||
+    clean === 'managing-director' ||
+    clean === 'managing director' ||
     clean === 'md'
   ) {
-    return 'super_admin';
+    return 'managing_director';
   }
+
   if (
     clean === 'super_admin' ||
     clean === 'super-admin' ||
     clean === 'superadmin' ||
     clean === 'super admin' ||
-    clean === 'sadmin'
+    clean === 'sadmin' ||
+    clean === 'founder' ||
+    clean === 'owner'
   ) {
     return 'super_admin';
   }
+
   if (
+    clean === 'divisional_admin' ||
+    clean === 'divisional-admin' ||
+    clean === 'divisional admin' ||
+    clean === 'division_admin'
+  ) {
+    return 'divisional_admin';
+  }
+
+  if (
+    clean === 'district_admin' ||
+    clean === 'district-admin' ||
+    clean === 'district admin' ||
     clean === 'admin' ||
     clean === 'administrator' ||
     clean === 'system_admin' ||
     clean === 'sysadmin' ||
     clean === 'sub_admin'
   ) {
-    return 'admin';
-  }
-  if (clean === 'district_admin' || clean === 'district-admin' || clean === 'district admin') {
     return 'district_admin';
   }
+
+  if (
+    clean === 'upazila_admin' ||
+    clean === 'upazila-admin' ||
+    clean === 'upazila admin' ||
+    clean === 'upazila admin / operational officer' ||
+    clean === 'operations_partner' ||
+    clean === 'operations-partner' ||
+    clean === 'operations_officer' ||
+    clean === 'operations-officer' ||
+    clean === 'operations officer' ||
+    clean === 'operation_officer' ||
+    clean === 'operation officer' ||
+    clean === 'operational_officer' ||
+    clean === 'operational officer' ||
+    clean === 'partner' ||
+    clean === 'operations' ||
+    clean === 'ops'
+  ) {
+    return 'upazila_admin';
+  }
+
+  if (
+    clean === 'hr_officer' ||
+    clean === 'hr-officer' ||
+    clean === 'hr officer' ||
+    clean === 'hr' ||
+    clean === 'hr_manager' ||
+    clean === 'human_resources' ||
+    clean === 'human-resources'
+  ) {
+    return 'hr_officer';
+  }
+
   if (
     clean === 'account_officer' ||
     clean === 'account-officer' ||
     clean === 'account officer' ||
-    clean === 'accounts_officer'
-  ) {
-    return 'account_officer';
-  }
-  if (
+    clean === 'accounts_officer' ||
     clean === 'finance' ||
     clean === 'finance_officer' ||
     clean === 'finance-officer' ||
@@ -171,121 +213,118 @@ export function normalizeUserRole(role: string | UserRole | undefined | null): U
     clean === 'cfo' ||
     clean === 'finance & accounts officer'
   ) {
-    return 'finance';
+    return 'account_officer';
   }
+
   if (
-    clean === 'hr' ||
-    clean === 'human_resources' ||
-    clean === 'human-resources' ||
-    clean === 'hr_officer' ||
-    clean === 'hr officer'
+    clean === 'customer_care' ||
+    clean === 'customer-care' ||
+    clean === 'customer care' ||
+    clean === 'customer_care_officer' ||
+    clean === 'customer-care-officer' ||
+    clean === 'customer care officer' ||
+    clean === 'support' ||
+    clean === 'support_agent' ||
+    clean === 'customer_support' ||
+    clean === 'call_center'
   ) {
-    return 'hr';
+    return 'customer_care';
   }
+
   if (
-    clean === 'operations_partner' ||
-    clean === 'operations-partner' ||
-    clean === 'operations_officer' ||
-    clean === 'operations-officer' ||
-    clean === 'operations officer' ||
-    clean === 'operation officer' ||
-    clean === 'partner' ||
-    clean === 'operations' ||
-    clean === 'ops'
-  ) {
-    return clean === 'operations_officer' || clean === 'operations-officer' || clean === 'operations officer' || clean === 'operation officer'
-      ? 'operations_officer'
-      : 'operations_partner';
-  }
-  if (
-    clean === 'rider'
-  ) {
-    return 'rider';
-  }
-  if (
-    clean === 'delivery_man' ||
-    clean === 'delivery-man' ||
     clean === 'delivery_rider' ||
     clean === 'delivery-rider' ||
-    clean === 'delivery man' ||
     clean === 'delivery rider' ||
+    clean === 'rider' ||
+    clean === 'delivery_man' ||
+    clean === 'delivery-man' ||
+    clean === 'delivery man' ||
+    clean === 'deliveryman' ||
     clean === 'courier'
   ) {
     return 'delivery_rider';
   }
+
   if (
+    clean === 'seller' ||
     clean === 'vendor_dealer_shop' ||
     clean === 'vendor-dealer-shop' ||
     clean === 'vds' ||
-    clean === 'shop'
-  ) {
-    return 'vendor_dealer_shop';
-  }
-  if (
+    clean === 'shop' ||
     clean === 'dealer' ||
     clean === 'distributor' ||
-    clean === 'wholesaler'
-  ) {
-    return 'dealer';
-  }
-  if (
+    clean === 'wholesaler' ||
     clean === 'vendor' ||
-    clean === 'seller' ||
     clean === 'merchant' ||
     clean === 'shopkeeper' ||
     clean === 'store_owner'
   ) {
-    return 'vendor';
+    return 'seller';
   }
-  if (clean === 'customer_networker' || clean === 'customer-networker') {
-    return 'customer_networker';
+
+  if (
+    clean === 'networker' ||
+    clean === 'network_member' ||
+    clean === 'network-member' ||
+    clean === 'network' ||
+    clean === 'member' ||
+    clean === 'affiliate'
+  ) {
+    return 'networker';
   }
-  if (clean === 'network_member' || clean === 'network-member' || clean === 'network' || clean === 'member' || clean === 'affiliate') {
-    return 'network_member';
-  }
-  if (clean === 'customer' || clean === 'user' || clean === 'client' || clean === 'general' || clean === 'buyer') {
-    return 'customer';
-  }
-  return (clean as UserRole) || 'customer';
+
+  return 'customer';
 }
 
 /**
- * Strict Role Priority Order:
- * Super Admin > Admin > Staff/Partners > Vendor/Dealer > Customer
+ * Deduplicates and normalizes a list of role inputs strictly into approved UserRole[].
+ */
+export function normalizeRoleList(
+  roles?: (UserRole | string)[] | null,
+  fallbackPrimary?: UserRole | string | null
+): UserRole[] {
+  const set = new Set<UserRole>();
+  if (fallbackPrimary) {
+    set.add(normalizeUserRole(fallbackPrimary));
+  }
+  if (Array.isArray(roles)) {
+    roles.forEach((r) => {
+      if (r) set.add(normalizeUserRole(r));
+    });
+  }
+  if (set.size === 0) {
+    set.add('customer');
+  }
+  return Array.from(set);
+}
+
+/**
+ * Strict Role Priority Order across the 12 Approved Roles
  */
 export const ROLE_PRIORITY_ORDER: UserRole[] = [
   'super_admin',
-  'founder',
-  'admin',
+  'managing_director',
+  'divisional_admin',
   'district_admin',
+  'upazila_admin',
+  'hr_officer',
   'account_officer',
-  'finance',
-  'finance_officer',
-  'hr',
-  'operations_officer',
-  'operations_partner',
-  'rider',
+  'customer_care',
   'delivery_rider',
-  'delivery_man',
-  'vendor_dealer_shop',
-  'dealer',
-  'vendor',
-  'network_member',
-  'customer_networker',
+  'seller',
+  'networker',
   'customer'
 ];
 
 /**
- * Resolves the highest authority role for a user account.
- * Super Admin credentials or assigned roles will ALWAYS resolve to 'super_admin',
- * preventing accidental fallback to dealer/vendor dashboards.
+ * Resolves the highest authority role for a user account without ever merging
+ * super_admin and managing_director.
  */
 export function resolveUserHighestRole(
   roles?: (UserRole | string)[] | null,
   primaryRole?: UserRole | string | null,
   userId?: string | null
 ): UserRole {
-  // If immutable Super Admin ID, immediately return 'super_admin'
   if (userId && (userId === FIXED_SUPER_ADMIN_ID || isImmutableSuperAdmin(userId))) {
     return 'super_admin';
   }
@@ -296,9 +335,15 @@ export function resolveUserHighestRole(
 
   const normalized = allRoles.map((r) => normalizeUserRole(r));
 
+  if (primaryRole && normalized.includes(normalizeUserRole(primaryRole))) {
+    const cleanPrimary = normalizeUserRole(primaryRole);
+    if (cleanPrimary === 'managing_director' && !normalized.includes('super_admin')) {
+      return 'managing_director';
+    }
+  }
+
   for (const prioritizedRole of ROLE_PRIORITY_ORDER) {
     if (normalized.includes(prioritizedRole)) {
-      if (prioritizedRole === 'founder') return 'super_admin';
       return prioritizedRole;
     }
   }
@@ -307,18 +352,29 @@ export function resolveUserHighestRole(
 }
 
 /**
+ * Checks whether the user holds Upazila Admin / Operational Officer or Admin authority for zone/order routing
+ */
+export function canApproveOperationalRouting(user: UserProfile | undefined | null): boolean {
+  if (!user) return false;
+  const check = (r: UserRole | string) => {
+    const nr = normalizeUserRole(r);
+    return (
+      nr === 'managing_director' ||
+      nr === 'super_admin' ||
+      nr === 'divisional_admin' ||
+      nr === 'district_admin' ||
+      nr === 'upazila_admin'
+    );
+  };
+  if (check(user.primaryRole)) return true;
+  return Boolean(user.roles?.some(check));
+}
+
+/**
  * Determines specific Financial Access Level for RBAC
  */
 export function getFinancialAccessLevel(role: UserRole | string | undefined | null): {
-  level:
-    | 'founder_full'
-    | 'super_admin_full'
-    | 'finance_officer_full'
-    | 'district_admin_scoped'
-    | 'operations_officer_scoped'
-    | 'delivery_man_scoped'
-    | 'seller_dealer_scoped'
-    | 'customer_scoped';
+  level: FinancialAccessLevel;
   canAccessAllTabs: boolean;
   canApproveDisbursements: boolean;
   canMakeAdjustments: boolean;
@@ -328,15 +384,17 @@ export function getFinancialAccessLevel(role: UserRole | string | undefined | nu
 } {
   const norm = normalizeUserRole(role);
   switch (norm) {
-    case 'founder':
+    case 'managing_director':
       return {
-        level: 'founder_full',
+        level: 'managing_director_executive',
         canAccessAllTabs: true,
         canApproveDisbursements: true,
-        canMakeAdjustments: true,
+        canMakeAdjustments: false,
         canViewCompanyTreasury: true,
-        scopeDescriptionBn: 'ফাউন্ডার: সম্পূর্ণ কোম্পানি-ব্যাপী আর্থিক ডেটা, ট্রেজারি ও ব্যালেন্স শিট এক্সেস।',
-        scopeDescriptionEn: 'Founder: Full company-wide financial access, treasury and balance sheet.'
+        scopeDescriptionBn:
+          'ম্যানেজিং ডিরেক্টর: দেশব্যাপী পূর্ণ আর্থিক প্রতিবেদন দর্শন ও নির্বাহী অনুমোদন (সরাসরি লেজার এডিট ব্যতীত)।',
+        scopeDescriptionEn:
+          'Managing Director: Nationwide financial reports visibility & executive approval authority (no raw ledger mutation).'
       };
     case 'super_admin':
       return {
@@ -345,69 +403,100 @@ export function getFinancialAccessLevel(role: UserRole | string | undefined | nu
         canApproveDisbursements: true,
         canMakeAdjustments: true,
         canViewCompanyTreasury: true,
-        scopeDescriptionBn: 'সুপার অ্যাডমিন: পূর্ণ আর্থিক নিয়ন্ত্রণ ও সার্বিক মডিউল অনুমতি।',
-        scopeDescriptionEn: 'Super Admin: Full financial control and universal module clearance.'
+        scopeDescriptionBn: 'সুপার এডমিন: পূর্ণ সিস্টেম ও আর্থিক তদারকি নিয়ন্ত্রণ।',
+        scopeDescriptionEn: 'Super Admin: Full technical administration & financial governance oversight.'
       };
     case 'account_officer':
-    case 'finance':
-    case 'finance_officer':
       return {
-        level: 'finance_officer_full',
+        level: 'account_officer_full',
         canAccessAllTabs: true,
         canApproveDisbursements: true,
         canMakeAdjustments: true,
         canViewCompanyTreasury: true,
-        scopeDescriptionBn: 'একাউন্ট অফিসার: অর্পিত দায়িত্ব অনুযায়ী পূর্ণ আর্থিক ও হিসাবরক্ষণ এক্সেস।',
-        scopeDescriptionEn: 'Account Officer: Full financial ledger and treasury access.'
+        scopeDescriptionBn: 'অ্যাকাউন্ট অফিসার: অর্পিত দায়িত্ব অনুযায়ী পূর্ণ আর্থিক ও হিসাবরক্ষণ এক্সেস (স্ব-অনুমোদন নিষিদ্ধ)।',
+        scopeDescriptionEn:
+          'Account Officer: Full financial ledger and treasury operations (maker-checker self-approval blocked).'
+      };
+    case 'divisional_admin':
+      return {
+        level: 'divisional_admin_scoped',
+        canAccessAllTabs: false,
+        canApproveDisbursements: false,
+        canMakeAdjustments: false,
+        canViewCompanyTreasury: false,
+        scopeDescriptionBn: 'বিভাগীয় এডমিন: শুধুমাত্র নিজ বিভাগের বিক্রয়, কমিশন ও সেটেলমেন্ট তথ্য প্রদর্শিত।',
+        scopeDescriptionEn: 'Divisional Admin: Scoped strictly to assigned division sales, commissions & settlements.'
       };
     case 'district_admin':
-    case 'admin':
       return {
         level: 'district_admin_scoped',
         canAccessAllTabs: false,
         canApproveDisbursements: false,
         canMakeAdjustments: false,
         canViewCompanyTreasury: false,
-        scopeDescriptionBn: 'জেলা অ্যাডমিন: শুধুমাত্র নিজ জেলার বিক্রয়, কমিশন ও হাব সেটেলমেন্ট তথ্য প্রদর্শিত।',
-        scopeDescriptionEn: 'District Admin: Scoped to assigned district sales, commissions & hub settlements.'
+        scopeDescriptionBn: 'জেলা এডমিন: শুধুমাত্র নিজ জেলার বিক্রয়, কমিশন ও হাব সেটেলমেন্ট তথ্য প্রদর্শিত।',
+        scopeDescriptionEn: 'District Admin: Scoped strictly to assigned district sales, commissions & hub settlements.'
       };
-    case 'operations_partner':
-    case 'operations_officer':
+    case 'upazila_admin':
       return {
-        level: 'operations_officer_scoped',
+        level: 'upazila_admin_scoped',
         canAccessAllTabs: false,
         canApproveDisbursements: false,
         canMakeAdjustments: false,
         canViewCompanyTreasury: false,
-        scopeDescriptionBn: 'অপারেশনস অফিসার: শুধুমাত্র নিজ উপজেলার অপারেশনাল ডেলিভারি ও সেটেলমেন্ট তথ্য প্রদর্শিত।',
-        scopeDescriptionEn: 'Operations Officer: Scoped to own Upazila operational settlements.'
+        scopeDescriptionBn: 'উপজেলা এডমিন / অপারেশনাল অফিসার: শুধুমাত্র নিজ উপজেলার অপারেশনাল ডেলিভারি ও সেটেলমেন্ট তথ্য প্রদর্শিত।',
+        scopeDescriptionEn: 'Upazila Admin / Operational Officer: Scoped strictly to own Upazila/Zone operational settlements.'
       };
-    case 'rider':
+    case 'hr_officer':
+      return {
+        level: 'hr_officer_scoped',
+        canAccessAllTabs: false,
+        canApproveDisbursements: false,
+        canMakeAdjustments: false,
+        canViewCompanyTreasury: false,
+        scopeDescriptionBn: 'এইচআর অফিসার: স্টাফ পে-রোল সারসংক্ষেপ অনুমোদিত; কোম্পানির পূর্ণ আর্থিক লেজার প্রবেশাধিকার নেই।',
+        scopeDescriptionEn: 'HR Officer: Scoped to HR & staff payroll summaries; blocked from company financial ledger.'
+      };
+    case 'customer_care':
+      return {
+        level: 'customer_care_readonly',
+        canAccessAllTabs: false,
+        canApproveDisbursements: false,
+        canMakeAdjustments: false,
+        canViewCompanyTreasury: false,
+        scopeDescriptionBn: 'কাস্টমার কেয়ার: টিকেট ও রিফান্ড সমন্বয়ের জন্য পেমেন্ট স্ট্যাটাস পঠনযোগ্য; আর্থিক লেজার পরিবর্তন নিষিদ্ধ।',
+        scopeDescriptionEn: 'Customer Care: Read-only order payment status for support; ledger modifications strictly blocked.'
+      };
     case 'delivery_rider':
-    case 'delivery_man':
       return {
-        level: 'delivery_man_scoped',
+        level: 'delivery_rider_scoped',
         canAccessAllTabs: false,
         canApproveDisbursements: false,
         canMakeAdjustments: false,
         canViewCompanyTreasury: false,
-        scopeDescriptionBn: 'ডেলিভারি ম্যান: শুধুমাত্র নিজস্ব ক্যাশ কালেকশন, কমিশন ও সেটেলমেন্ট পে-আউট প্রদর্শিত।',
-        scopeDescriptionEn: 'Delivery Man: Scoped to own COD collections and settlement payout history.'
+        scopeDescriptionBn: 'ডেলিভারি রাইডার: শুধুমাত্র নিজস্ব ক্যাশ কালেকশন, কমিশন ও সেটেলমেন্ট পে-আউট প্রদর্শিত।',
+        scopeDescriptionEn: 'Delivery Rider: Scoped to own COD collections and settlement payout history.'
       };
-    case 'vendor_dealer_shop':
-    case 'dealer':
-    case 'vendor':
+    case 'seller':
       return {
-        level: 'seller_dealer_scoped',
+        level: 'seller_scoped',
         canAccessAllTabs: false,
         canApproveDisbursements: false,
         canMakeAdjustments: false,
         canViewCompanyTreasury: false,
-        scopeDescriptionBn: 'সেলার/ডিলার: শুধুমাত্র নিজস্ব পণ্য বিক্রয়, ডিলার কমিশন ও পে-আউট সেটেলমেন্ট প্রদর্শিত।',
-        scopeDescriptionEn: 'Seller/Dealer: Scoped to own store sales, commissions and vendor settlements.'
+        scopeDescriptionBn: 'সেলার: শুধুমাত্র নিজস্ব পণ্য বিক্রয়, সেলার কমিশন ও পে-আউট সেটেলমেন্ট প্রদর্শিত।',
+        scopeDescriptionEn: 'Seller: Scoped to own store sales, commissions and seller settlements.'
       };
-    case 'hr':
-    case 'customer_networker':
+    case 'networker':
+      return {
+        level: 'networker_scoped',
+        canAccessAllTabs: false,
+        canApproveDisbursements: false,
+        canMakeAdjustments: false,
+        canViewCompanyTreasury: false,
+        scopeDescriptionBn: 'নেটওয়ার্কার: শুধুমাত্র নিজস্ব নেটওয়ার্ক কমিশন ও ওয়ালেট ইতিহাস প্রদর্শিত।',
+        scopeDescriptionEn: 'Networker: Scoped to personal network commissions and wallet history.'
+      };
     case 'customer':
     default:
       return {
@@ -423,39 +512,34 @@ export function getFinancialAccessLevel(role: UserRole | string | undefined | nu
 }
 
 /**
- * Returns canonical browser URL path for a given role's dashboard
+ * Returns canonical browser URL path for each of the 12 approved roles
  */
 export function getDashboardPathForRole(role: UserRole | string | undefined | null): string {
   if (!role) return '/';
   const norm = normalizeUserRole(role);
   switch (norm) {
-    case 'founder':
+    case 'managing_director':
+      return '/md/dashboard';
     case 'super_admin':
       return '/super-admin/dashboard';
-    case 'admin':
+    case 'divisional_admin':
+      return '/divisional-admin/dashboard';
     case 'district_admin':
-      return '/admin/dashboard';
-    case 'hr':
+      return '/district-admin/dashboard';
+    case 'upazila_admin':
+      return '/upazila-admin/dashboard';
+    case 'hr_officer':
       return '/hr/dashboard';
-    case 'vendor_dealer_shop':
-    case 'dealer':
-      return '/dealer/dashboard';
-    case 'vendor':
-      return '/vendor/dashboard';
-    case 'rider':
-    case 'delivery_rider':
-    case 'delivery_man':
-      return '/delivery/dashboard';
-    case 'operations_partner':
-    case 'operations_officer':
-      return '/operations/dashboard';
     case 'account_officer':
-    case 'finance':
-    case 'finance_officer':
-      return '/finance/dashboard';
-    case 'network_member':
-      return '/network/dashboard';
-    case 'customer_networker':
+      return '/account-officer/dashboard';
+    case 'customer_care':
+      return '/customer-care/dashboard';
+    case 'delivery_rider':
+      return '/delivery-rider/dashboard';
+    case 'seller':
+      return '/seller/dashboard';
+    case 'networker':
+      return '/networker/dashboard';
     case 'customer':
     default:
       return '/';
@@ -463,46 +547,34 @@ export function getDashboardPathForRole(role: UserRole | string | undefined | nu
 }
 
 /**
- * Returns formatted visible display name for a role
+ * Returns formatted visible display name strictly for the 12 approved roles
  */
 export function getRoleVisibleName(role: UserRole | string | undefined | null, lang: 'bn' | 'en' = 'en'): string {
   if (!role) return lang === 'bn' ? 'কাস্টমার' : 'Customer';
   const norm = normalizeUserRole(role);
   switch (norm) {
-    case 'founder':
-      return lang === 'bn' ? 'ফাউন্ডার ও নির্বাহী পরিচালক' : 'Founder & Managing Director';
+    case 'managing_director':
+      return lang === 'bn' ? 'ম্যানেজিং ডিরেক্টর (MD)' : 'Managing Director';
     case 'super_admin':
       return lang === 'bn' ? 'সুপার এডমিন' : 'Super Admin';
-    case 'account_officer':
-      return lang === 'bn' ? 'একাউন্ট অফিসার' : 'Account Officer';
-    case 'finance':
-    case 'finance_officer':
-      return lang === 'bn' ? 'ফিন্যান্স ও অ্যাকাউন্টস অফিসার' : 'Finance & Accounts Officer';
-    case 'hr':
-      return lang === 'bn' ? 'এইচআর' : 'HR';
+    case 'divisional_admin':
+      return lang === 'bn' ? 'বিভাগীয় এডমিন' : 'Divisional Admin';
     case 'district_admin':
       return lang === 'bn' ? 'জেলা এডমিন' : 'District Admin';
-    case 'admin':
-      return lang === 'bn' ? 'এডমিন' : 'Admin';
-    case 'operations_officer':
-      return lang === 'bn' ? 'অপারেশন অফিসার' : 'Operation Officer';
-    case 'operations_partner':
-      return lang === 'bn' ? 'অপারেশনস পার্টনার' : 'Operations Partner';
-    case 'rider':
-      return lang === 'bn' ? 'রাইডার' : 'Rider';
+    case 'upazila_admin':
+      return lang === 'bn' ? 'উপজেলা এডমিন / অপারেশনাল অফিসার' : 'Upazila Admin / Operational Officer';
+    case 'hr_officer':
+      return lang === 'bn' ? 'এইচআর অফিসার' : 'HR Officer';
+    case 'account_officer':
+      return lang === 'bn' ? 'অ্যাকাউন্ট অফিসার' : 'Account Officer';
+    case 'customer_care':
+      return lang === 'bn' ? 'কাস্টমার কেয়ার অফিসার' : 'Customer Care Officer';
     case 'delivery_rider':
-    case 'delivery_man':
-      return lang === 'bn' ? 'ডেলিভারি ম্যান' : 'Delivery Man';
-    case 'vendor_dealer_shop':
-      return lang === 'bn' ? 'ভেন্ডর / ডিলার / শপ' : 'Vendor / Dealer / Shop';
-    case 'dealer':
-      return lang === 'bn' ? 'ডিলার' : 'Dealer';
-    case 'vendor':
-      return lang === 'bn' ? 'ভেন্ডর' : 'Vendor';
-    case 'customer_networker':
-      return lang === 'bn' ? 'কাস্টমার ও নেটওয়ার্কার' : 'Customer & Networker';
-    case 'network_member':
-      return lang === 'bn' ? 'নেটওয়ার্ক মেম্বার' : 'Network Active Member';
+      return lang === 'bn' ? 'ডেলিভারি রাইডার' : 'Delivery Rider';
+    case 'seller':
+      return lang === 'bn' ? 'সেলার' : 'Seller';
+    case 'networker':
+      return lang === 'bn' ? 'নেটওয়ার্কার' : 'Networker';
     case 'customer':
     default:
       return lang === 'bn' ? 'কাস্টমার' : 'Customer';
@@ -511,34 +583,27 @@ export function getRoleVisibleName(role: UserRole | string | undefined | null, l
 
 /**
  * Validates whether a user with given roles is authorized to access a target dashboard role.
- * Both frontend UI and backend API/Context handlers use this validation logic.
+ * Note: Super Admin cannot impersonate Managing Director without explicit MD role, and vice versa.
  */
 export function isRoleAuthorized(
-  userRoles: UserRole[] | undefined,
-  targetRole: UserRole
+  userRoles: (UserRole | string)[] | undefined,
+  targetRole: UserRole | string
 ): boolean {
   if (!targetRole) return false;
-  if (targetRole === 'customer') return true;
+  const normTarget = normalizeUserRole(targetRole);
+  if (normTarget === 'customer') return true;
   if (!userRoles || !Array.isArray(userRoles) || userRoles.length === 0) {
     return false;
   }
 
-  // Super admin has universal access to all dashboards
-  if (userRoles.includes('super_admin')) {
+  const normalizedUserRoles = userRoles.map((r) => normalizeUserRole(r));
+  if (normalizedUserRoles.includes(normTarget)) {
     return true;
   }
 
-  const normTarget = normalizeUserRole(targetRole);
-
-  // Check if any of the user's assigned roles allow access to targetRole
-  return userRoles.some((role) => {
-    const normRole = normalizeUserRole(role);
+  return normalizedUserRoles.some((normRole) => {
     const allowed = ROLE_PERMISSIONS[normRole] || [];
-    return (
-      allowed.includes(normTarget) ||
-      allowed.includes(targetRole) ||
-      normRole === normTarget
-    );
+    return allowed.includes(normTarget);
   });
 }
 
@@ -550,31 +615,12 @@ export function getAllowedDashboardRoles(user: UserProfile | undefined | null): 
     return ['customer'];
   }
 
-  // If super_admin, return all roles
-  if (user.roles?.includes('super_admin')) {
-    return [
-      'super_admin',
-      'admin',
-      'account_officer',
-      'hr',
-      'customer_networker',
-      'customer',
-      'network_member',
-      'vendor_dealer_shop',
-      'dealer',
-      'vendor',
-      'operations_officer',
-      'operations_partner',
-      'rider',
-      'delivery_rider'
-    ];
-  }
-
-  // Aggregate allowed roles from user's role list
+  const normalizedRoles = user.roles.map((r) => normalizeUserRole(r));
   const allowedSet = new Set<UserRole>();
-  (user.roles || []).forEach((role) => {
-    const norm = normalizeUserRole(role);
-    const allowed = ROLE_PERMISSIONS[norm] || ROLE_PERMISSIONS[role] || [];
+
+  normalizedRoles.forEach((norm) => {
+    allowedSet.add(norm);
+    const allowed = ROLE_PERMISSIONS[norm] || ['customer'];
     allowed.forEach((r) => allowedSet.add(r));
   });
 
@@ -583,11 +629,10 @@ export function getAllowedDashboardRoles(user: UserProfile | undefined | null): 
 
 /**
  * Backend API & Context Operation Guard
- * Validates role access and throws/returns structured error for unauthorized operations.
  */
 export function validateBackendRoleAccess(
   user: UserProfile | undefined | null,
-  requiredRole: UserRole
+  requiredRole: UserRole | string
 ): { authorized: boolean; errorCode?: number; message?: string } {
   if (!user) {
     return {
@@ -597,12 +642,13 @@ export function validateBackendRoleAccess(
     };
   }
 
-  const authorized = isRoleAuthorized(user?.roles, requiredRole);
+  const normReq = normalizeUserRole(requiredRole);
+  const authorized = isRoleAuthorized(user.roles, normReq);
   if (!authorized) {
     return {
       authorized: false,
       errorCode: 403,
-      message: `403 Forbidden: User role '${user?.primaryRole || 'customer'}' is not authorized to access '${requiredRole}' resource.`
+      message: `403 Forbidden: User role '${normalizeUserRole(user.primaryRole)}' is not authorized to access '${normReq}' resource.`
     };
   }
 
@@ -610,19 +656,21 @@ export function validateBackendRoleAccess(
 }
 
 /**
- * Strict RBAC Rule: Only Super Admin can view the complete Active User list.
- * Normal Admins, Dealers, Vendors, Operations Partners, Delivery Riders, and Customers are restricted.
+ * Strict RBAC Rule: Only Super Admin can manage the complete Active User / ID Management list.
  */
 export function canAccessActiveUserList(user: UserProfile | undefined | null): boolean {
-  if (!user || !user.roles || !Array.isArray(user.roles) || user.roles.length === 0) {
-    return false;
+  if (!user) return false;
+  if (user.id === FIXED_SUPER_ADMIN_ID || user.permanentMemberId === FIXED_SUPER_ADMIN_ID) {
+    return true;
   }
-  return (user?.roles?.includes('super_admin') ?? false) || user?.primaryRole === 'super_admin';
+  if (normalizeUserRole(user.primaryRole) === 'super_admin') {
+    return true;
+  }
+  return Array.isArray(user.roles) && user.roles.some((r) => normalizeUserRole(r) === 'super_admin');
 }
 
 /**
  * API & Context Level Enforcement Guard for Active User List.
- * Returns 403 Forbidden structured response if user is not Super Admin.
  */
 export function validateActiveUsersAccess(
   user: UserProfile | undefined | null
@@ -639,7 +687,7 @@ export function validateActiveUsersAccess(
     return {
       authorized: false,
       errorCode: 403,
-      message: `403 Forbidden: User role '${user?.primaryRole || 'customer'}' is NOT authorized to view the complete Active User list. Access restricted to Super Admin only.`
+      message: `403 Forbidden: User role '${normalizeUserRole(user.primaryRole)}' is NOT authorized to view the complete User ID Management list. Access restricted to Super Admin only.`
     };
   }
 
@@ -648,22 +696,15 @@ export function validateActiveUsersAccess(
 
 /**
  * Strict RBAC Rule: Only Super Admin can view, process, and manage Role Applications.
- * Customer, Member, Seller/Dealer, Delivery Man, Operations Officer, District Admin, Finance, Public, and Normal Admin are restricted.
  */
 export const PERMISSION_VIEW_ROLE_APPLICATIONS = 'SUPER_ADMIN_ONLY';
 
 export function canAccessRoleApplications(user: UserProfile | undefined | null): boolean {
-  if (!user || !user.roles || !Array.isArray(user.roles) || user.roles.length === 0) {
-    return false;
-  }
-  const isSuper = (user?.roles?.includes('super_admin') ?? false) || user?.primaryRole === 'super_admin' || user?.id === FIXED_SUPER_ADMIN_ID;
-  const isFounder = (user?.roles?.includes('founder') ?? false) || user?.primaryRole === 'founder' || user?.id === FIXED_FOUNDER_ID;
-  return isSuper || isFounder;
+  return canAccessActiveUserList(user);
 }
 
 /**
  * API & Context Level Enforcement Guard for Role Applications.
- * Returns 403 Forbidden structured response if user is not Super Admin.
  */
 export function validateRoleApplicationsAccess(
   user: UserProfile | undefined | null
@@ -680,10 +721,246 @@ export function validateRoleApplicationsAccess(
     return {
       authorized: false,
       errorCode: 403,
-      message: `403 Forbidden: Access Denied. User role '${user?.primaryRole || 'guest'}' is NOT authorized to access the Role Application Management module. All applications are restricted to Super Admin only (VIEW_ROLE_APPLICATIONS = SUPER_ADMIN_ONLY).`
+      message: `403 Forbidden: Access Denied. User role '${normalizeUserRole(user.primaryRole)}' is NOT authorized to access the Role Application Management module. All applications are restricted to Super Admin only (VIEW_ROLE_APPLICATIONS = SUPER_ADMIN_ONLY).`
     };
   }
 
   return { authorized: true };
 }
 
+// =========================================================================
+// GRANULAR THREE-TIER PERMISSIONS (VIEW / MANAGE / APPROVE) & SAFEGUARDS
+// =========================================================================
+
+const DENY_ALL: ResourcePermissionFlags = { view: false, manage: false, approve: false };
+const VIEW_ONLY: ResourcePermissionFlags = { view: true, manage: false, approve: false };
+const VIEW_MANAGE: ResourcePermissionFlags = { view: true, manage: true, approve: false };
+const VIEW_APPROVE: ResourcePermissionFlags = { view: true, manage: false, approve: true };
+const FULL_ACCESS: ResourcePermissionFlags = { view: true, manage: true, approve: true };
+
+/**
+ * Default granular permission matrix for all 12 roles.
+ * Enforces:
+ * 1. Managing Director != Super Admin (MD holds executive oversight & strategic approvals;
+ *    Super Admin holds technical/system config, user IDs, roles/permissions, & security governance).
+ * 2. Audit logs are immutable (manage = false for every role).
+ * 3. HR Officer is blocked from company financial ledger details & treasury adjustments.
+ * 4. Customer Care is blocked from modifying financial ledgers & payouts.
+ * 5. Regional admins are scoped via geographic territory checks and cannot alter system security/roles.
+ */
+export const DEFAULT_ROLE_PERMISSION_MATRIX: Record<
+  UserRole,
+  Partial<Record<GovernanceResourceKey, ResourcePermissionFlags>>
+> = {
+  managing_director: {
+    department_overview: VIEW_APPROVE,
+    executive_reports: VIEW_APPROVE,
+    executive_approvals: VIEW_APPROVE,
+    user_identity_management: VIEW_ONLY,
+    role_permission_matrix: VIEW_ONLY,
+    system_security_settings: VIEW_ONLY,
+    territory_management: VIEW_APPROVE,
+    marketing_campaigns: FULL_ACCESS,
+    customer_network_ops: VIEW_APPROVE,
+    seller_dealer_ops: VIEW_APPROVE,
+    delivery_rider_ops: VIEW_APPROVE,
+    finance_company_ledger: VIEW_APPROVE,
+    finance_settlements_withdrawals: VIEW_APPROVE,
+    finance_regional_summary: VIEW_APPROVE,
+    hr_employees_attendance: VIEW_APPROVE,
+    hr_payroll_management: VIEW_APPROVE,
+    customer_care_tickets: VIEW_APPROVE,
+    customer_care_disputes_refunds: VIEW_APPROVE,
+    audit_logs: VIEW_ONLY
+  },
+  super_admin: {
+    department_overview: VIEW_MANAGE,
+    executive_reports: VIEW_ONLY,
+    executive_approvals: VIEW_ONLY,
+    user_identity_management: FULL_ACCESS,
+    role_permission_matrix: FULL_ACCESS,
+    system_security_settings: FULL_ACCESS,
+    territory_management: FULL_ACCESS,
+    marketing_campaigns: VIEW_MANAGE,
+    customer_network_ops: FULL_ACCESS,
+    seller_dealer_ops: FULL_ACCESS,
+    delivery_rider_ops: FULL_ACCESS,
+    finance_company_ledger: VIEW_ONLY,
+    finance_settlements_withdrawals: VIEW_APPROVE,
+    finance_regional_summary: VIEW_ONLY,
+    hr_employees_attendance: VIEW_MANAGE,
+    hr_payroll_management: VIEW_ONLY,
+    customer_care_tickets: VIEW_MANAGE,
+    customer_care_disputes_refunds: VIEW_MANAGE,
+    audit_logs: VIEW_ONLY
+  },
+  divisional_admin: {
+    department_overview: VIEW_ONLY,
+    territory_management: VIEW_ONLY,
+    marketing_campaigns: VIEW_MANAGE,
+    customer_network_ops: VIEW_ONLY,
+    seller_dealer_ops: VIEW_MANAGE,
+    delivery_rider_ops: VIEW_MANAGE,
+    finance_regional_summary: VIEW_ONLY,
+    customer_care_tickets: VIEW_ONLY
+  },
+  district_admin: {
+    department_overview: VIEW_ONLY,
+    territory_management: VIEW_ONLY,
+    marketing_campaigns: VIEW_MANAGE,
+    customer_network_ops: VIEW_ONLY,
+    seller_dealer_ops: VIEW_MANAGE,
+    delivery_rider_ops: VIEW_MANAGE,
+    finance_regional_summary: VIEW_ONLY,
+    customer_care_tickets: VIEW_ONLY
+  },
+  upazila_admin: {
+    department_overview: VIEW_ONLY,
+    customer_network_ops: VIEW_ONLY,
+    seller_dealer_ops: FULL_ACCESS,
+    delivery_rider_ops: FULL_ACCESS,
+    finance_regional_summary: VIEW_ONLY,
+    customer_care_tickets: VIEW_MANAGE
+  },
+  hr_officer: {
+    hr_employees_attendance: FULL_ACCESS,
+    hr_payroll_management: VIEW_MANAGE,
+    finance_company_ledger: DENY_ALL,
+    finance_settlements_withdrawals: DENY_ALL,
+    finance_regional_summary: DENY_ALL
+  },
+  account_officer: {
+    finance_company_ledger: VIEW_MANAGE,
+    finance_settlements_withdrawals: FULL_ACCESS,
+    finance_regional_summary: FULL_ACCESS,
+    hr_payroll_management: VIEW_APPROVE,
+    customer_care_disputes_refunds: VIEW_APPROVE,
+    audit_logs: VIEW_ONLY
+  },
+  customer_care: {
+    customer_care_tickets: FULL_ACCESS,
+    customer_care_disputes_refunds: VIEW_MANAGE,
+    customer_network_ops: VIEW_ONLY,
+    seller_dealer_ops: VIEW_ONLY,
+    delivery_rider_ops: VIEW_ONLY,
+    finance_company_ledger: DENY_ALL,
+    finance_settlements_withdrawals: DENY_ALL
+  },
+  delivery_rider: {
+    delivery_rider_ops: VIEW_MANAGE
+  },
+  seller: {
+    seller_dealer_ops: VIEW_MANAGE
+  },
+  networker: {
+    customer_network_ops: VIEW_ONLY
+  },
+  customer: {}
+};
+
+export function getRoleDefaultPermission(
+  role: UserRole | string,
+  resource: GovernanceResourceKey
+): ResourcePermissionFlags {
+  const norm = normalizeUserRole(role);
+  const entry = DEFAULT_ROLE_PERMISSION_MATRIX[norm]?.[resource];
+  return entry ? { ...entry } : { ...DENY_ALL };
+}
+
+/**
+ * Evaluates a user's granular permission (`VIEW`, `MANAGE`, `APPROVE`) for a specific resource.
+ * Combines default role permissions with optional explicit user overrides while enforcing
+ * hard non-bypassable security invariants (e.g., HR blocked from full financial ledgers,
+ * Customer Care blocked from financial ledger mutations, Audit logs immutable).
+ */
+export function hasResourcePermission(
+  user: UserProfile | undefined | null,
+  resource: GovernanceResourceKey,
+  action: PermissionAction,
+  overrides: GovernancePermissionOverride[] = []
+): boolean {
+  if (!user || user.accountStatus !== 'active') return false;
+
+  // Hard invariant: Audit logs are immutable across ALL roles (including Super Admin & MD)
+  if (resource === 'audit_logs' && action !== 'VIEW') {
+    return false;
+  }
+
+  const userRoles = normalizeRoleList(user.roles, user.primaryRole);
+  const actionKey: keyof ResourcePermissionFlags =
+    action === 'VIEW' ? 'view' : action === 'MANAGE' ? 'manage' : 'approve';
+
+  // Hard invariant: Customer Care cannot mutate or approve financial ledger/settlements
+  if (
+    (resource === 'finance_company_ledger' || resource === 'finance_settlements_withdrawals') &&
+    action !== 'VIEW' &&
+    userRoles.every((r) => r === 'customer_care' || r === 'customer' || r === 'hr_officer')
+  ) {
+    return false;
+  }
+
+  // Hard invariant: Pure HR Officers cannot view detailed company financial ledgers
+  if (
+    resource === 'finance_company_ledger' &&
+    userRoles.every((r) => r === 'hr_officer' || r === 'customer')
+  ) {
+    return false;
+  }
+
+  const override = overrides.find((o) => o.userId === user.id && o.resource === resource);
+  if (override) {
+    return Boolean(override.flags[actionKey]);
+  }
+
+  return userRoles.some((r) => Boolean(getRoleDefaultPermission(r, resource)[actionKey]));
+}
+
+export function validateResourcePermission(
+  user: UserProfile | undefined | null,
+  resource: GovernanceResourceKey,
+  action: PermissionAction,
+  overrides: GovernancePermissionOverride[] = []
+): { authorized: boolean; errorCode?: number; message?: string } {
+  if (!user) {
+    return {
+      authorized: false,
+      errorCode: 401,
+      message: '401 Unauthorized: Valid authenticated session required.'
+    };
+  }
+  if (!hasResourcePermission(user, resource, action, overrides)) {
+    return {
+      authorized: false,
+      errorCode: 403,
+      message: `403 Forbidden: Role '${normalizeUserRole(user.primaryRole)}' lacks '${action}' permission on '${resource}'.`
+    };
+  }
+  return { authorized: true };
+}
+
+/**
+ * Maker-checker safeguard: prevents a user from self-approving sensitive financial transactions.
+ */
+export function checkFinancialSelfApproval(
+  createdByUserId: string | undefined | null,
+  approverUserId: string | undefined | null
+): { allowed: boolean; message?: string } {
+  const creator = (createdByUserId || '').trim().toLowerCase();
+  const approver = (approverUserId || '').trim().toLowerCase();
+  if (!approver) {
+    return { allowed: false, message: 'Approver user ID is required.' };
+  }
+  if (creator && creator === approver) {
+    return {
+      allowed: false,
+      message: '403 Policy Violation: Self-approval of financial transactions is strictly prohibited (maker-checker separation).'
+    };
+  }
+  return { allowed: true };
+}
+
+export function canAccessExecutiveOverview(user: UserProfile | undefined | null): boolean {
+  if (!user) return false;
+  const roles = normalizeRoleList(user.roles, user.primaryRole);
+  return roles.includes('managing_director') || roles.includes('super_admin');
+}

@@ -20,12 +20,14 @@ import type {
   KycStatus,
   Language,
   ServiceAddress,
+  TerritoryAssignment,
   UserProfile,
   UserRole
 } from '../types';
 import { createCrossProcessLock } from './fileLock';
 import { isValidEmailAddress } from './companySettingsStore';
 import { scryptHashPassword, scryptVerifyPassword } from './companyAccountsAuthStore';
+import { isApprovedRole, normalizeRoleList, normalizeUserRole } from '../lib/rbac';
 import {
   getZoneById,
   getZoneByUpazila,
@@ -41,7 +43,21 @@ export type StoredGeneralUserRecord = Omit<UserProfile, 'password'> & {
   roles: UserRole[];
   primaryRole: UserRole;
   passwordHash?: string;
+  passwordUpdatedAt?: string;
+  mustChangePassword?: boolean;
 };
+
+export const CONFIRMED_DEMO_USER_IDS = new Set([
+  'usr-admin-02',
+  'usr-customer-03',
+  'usr-vendor-04',
+  'usr-partner-05',
+  'usr-rider-06',
+  'usr-network-07',
+  'usr-rider-08',
+  'usr-finance-09',
+  'usr-hr-10'
+]);
 
 interface GeneralUsersStorePayload {
   version: number;
@@ -80,8 +96,7 @@ function buildSeededGeneralUsers(): StoredGeneralUserRecord[] {
       aponUniqueId: 'AponSA-000001',
       permanentMemberId: FIXED_ROOT_SUPER_ADMIN_ID,
       finalRole: 'super_admin',
-      profilePhotoUrl:
-        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=250',
+      profilePhotoUrl: '',
       nationalId: '19922691234567891',
       dateOfBirth: '1990-01-15',
       gender: 'male',
@@ -91,13 +106,15 @@ function buildSeededGeneralUsers(): StoredGeneralUserRecord[] {
       accountStatus: 'active',
       verificationStatus: 'verified',
       tomokTokenBalance: 50000.0,
-      roles: ['super_admin', 'founder'],
+      roles: ['super_admin'],
       primaryRole: 'super_admin',
+      passwordHash: scryptHashPassword('Admin@2026'),
+      mustChangePassword: false,
       mandatoryAddress: {
         id: 'addr-sa-01',
         userId: FIXED_ROOT_SUPER_ADMIN_ID,
         title: 'হেডকোয়ার্টার্স / প্রধান সার্ভিস ঠিকানা',
-        userType: 'customer',
+        userType: 'super_admin',
         division: 'রংপুর',
         district: 'ঠাকুরগাঁও',
         upazila: 'ঠাকুরগাঁও সদর',
@@ -113,265 +130,20 @@ function buildSeededGeneralUsers(): StoredGeneralUserRecord[] {
       },
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: nowIso
-    },
-    {
-      id: 'usr-admin-02',
-      username: 'admin01',
-      email: 'admin@aponbazar.com',
-      fullName: 'তানজিনা রহমান (Admin)',
-      mobileNumber: '+8801711000002',
-      aponUniqueId: 'AponA-000001',
-      permanentMemberId: 'AponA-000001',
-      finalRole: 'admin',
-      profilePhotoUrl:
-        'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&q=80&w=250',
-      nationalId: '19942691234567892',
-      dateOfBirth: '1994-05-20',
-      gender: 'female',
-      latitude: 23.7925,
-      longitude: 90.4078,
-      languagePreference: 'bn',
-      accountStatus: 'active',
-      verificationStatus: 'verified',
-      tomokTokenBalance: 12500.0,
-      roles: ['admin'],
-      primaryRole: 'admin',
-      mandatoryAddress: {
-        id: 'addr-adm-02',
-        userId: 'usr-admin-02',
-        title: 'Admin Office',
-        userType: 'customer',
-        division: 'ঢাকা',
-        district: 'ঢাকা',
-        upazila: 'গুলশান',
-        unionName: 'গুলশান-১',
-        area: 'ব্লক বি, রোড ৫১',
-        postalCode: '1212',
-        fullServiceAddress: 'ব্লক বি, রোড ৫১, গুলশান-১, গুলশান, ঢাকা',
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-02T00:00:00.000Z',
-        updatedAt: '2026-01-02T00:00:00.000Z'
-      },
-      createdAt: '2026-01-02T00:00:00.000Z',
-      updatedAt: '2026-01-02T00:00:00.000Z'
-    },
-    {
-      id: 'usr-customer-03',
-      username: 'customer01',
-      customerId: 'AponCN-000001',
-      email: 'customer@aponbazar.com',
-      fullName: 'কাজী শফিকুল আলম (Customer)',
-      mobileNumber: '+8801819000003',
-      aponUniqueId: 'AponCN-000001',
-      permanentMemberId: 'AponCN-000001',
-      finalRole: 'customer_networker',
-      profilePhotoUrl:
-        'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&q=80&w=250',
-      nationalId: '19952691234567893',
-      dateOfBirth: '1995-08-12',
-      gender: 'male',
-      latitude: 23.8103,
-      longitude: 90.4125,
-      languagePreference: 'bn',
-      accountStatus: 'active',
-      verificationStatus: 'verified',
-      tomokTokenBalance: 850.5,
-      roles: ['customer'],
-      primaryRole: 'customer',
-      isNetworkActive: false,
-      mandatoryAddress: {
-        id: 'addr-cust-03',
-        userId: 'usr-customer-03',
-        title: 'Home Address',
-        userType: 'customer',
-        division: 'ঢাকা',
-        district: 'ঢাকা',
-        upazila: 'উত্তরা',
-        unionName: 'উত্তরা সেক্টর ৭',
-        area: 'বাড়ি ৪৫, রোড ৩',
-        postalCode: '1230',
-        fullServiceAddress: 'বাড়ি ৪৫, রোড ৩, উত্তরা সেক্টর ৭, উত্তরা, ঢাকা',
-        latitude: 23.8759,
-        longitude: 90.3795,
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-05T00:00:00.000Z',
-        updatedAt: '2026-01-05T00:00:00.000Z'
-      },
-      createdAt: '2026-01-05T00:00:00.000Z',
-      updatedAt: '2026-01-05T00:00:00.000Z'
-    },
-    {
-      id: 'usr-network-07',
-      username: 'network01',
-      email: 'network@aponbazar.com',
-      fullName: 'মোস্তফা কামাল (Network Active Member)',
-      mobileNumber: '+8801819000007',
-      aponUniqueId: 'AponCN-000002',
-      permanentMemberId: 'AponCN-000002',
-      finalRole: 'customer_networker',
-      profilePhotoUrl:
-        'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?auto=format&fit=crop&q=80&w=250',
-      nationalId: '19932691234567897',
-      dateOfBirth: '1993-04-10',
-      gender: 'male',
-      latitude: 23.8103,
-      longitude: 90.4125,
-      languagePreference: 'bn',
-      accountStatus: 'active',
-      verificationStatus: 'verified',
-      tomokTokenBalance: 2450.0,
-      roles: ['network_member', 'customer'],
-      primaryRole: 'network_member',
-      isNetworkActive: true,
-      sponsorId: 'AB-1000000001',
-      mandatoryAddress: {
-        id: 'addr-net-07',
-        userId: 'usr-network-07',
-        title: 'Residence',
-        userType: 'customer',
-        division: 'ঢাকা',
-        district: 'ঢাকা',
-        upazila: 'মিরপুর',
-        unionName: 'মিরপুর-১',
-        area: 'ব্লক এ, সড়ক ৫',
-        postalCode: '1216',
-        fullServiceAddress: 'ব্লক এ, সড়ক ৫, মিরপুর-১, মিরপুর, ঢাকা',
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-07T00:00:00.000Z',
-        updatedAt: '2026-01-07T00:00:00.000Z'
-      },
-      createdAt: '2026-01-07T00:00:00.000Z',
-      updatedAt: '2026-01-07T00:00:00.000Z'
-    },
-    {
-      id: 'usr-partner-05',
-      username: 'partner01',
-      email: 'partner@aponbazar.com',
-      fullName: 'ফরিদা পারভীন (Operations Partner)',
-      mobileNumber: '+8801611000005',
-      aponUniqueId: 'AponOO-000001',
-      permanentMemberId: 'AponOO-000001',
-      finalRole: 'operations_officer',
-      profilePhotoUrl:
-        'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&q=80&w=250',
-      nationalId: '19912691234567895',
-      dateOfBirth: '1991-03-30',
-      gender: 'female',
-      latitude: 24.3636,
-      longitude: 88.6241,
-      languagePreference: 'bn',
-      accountStatus: 'active',
-      verificationStatus: 'verified',
-      tomokTokenBalance: 7500.0,
-      roles: ['operations_partner'],
-      primaryRole: 'operations_partner',
-      mandatoryAddress: {
-        id: 'addr-part-05',
-        userId: 'usr-partner-05',
-        title: 'Regional Hub',
-        userType: 'operations_partner',
-        division: 'রাজশাহী',
-        district: 'রাজশাহী',
-        upazila: 'বোয়ালিয়া',
-        unionName: 'সাহেব বাজার',
-        area: 'হাব ভবন ৩য় তলা',
-        postalCode: '6000',
-        fullServiceAddress: 'হাব ভবন ৩য় তলা, সাহেব বাজার, বোয়ালিয়া, রাজশাহী',
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-12T00:00:00.000Z',
-        updatedAt: '2026-01-12T00:00:00.000Z'
-      },
-      createdAt: '2026-01-12T00:00:00.000Z',
-      updatedAt: '2026-01-12T00:00:00.000Z'
-    },
-    {
-      id: 'usr-finance-09',
-      username: 'finance01',
-      email: 'finance@aponbazar.com',
-      fullName: 'আহমেদ জুবায়ের (Account Officer)',
-      mobileNumber: '01719998877',
-      aponUniqueId: 'AponAO-000001',
-      permanentMemberId: 'AponAO-000001',
-      finalRole: 'account_officer',
-      profilePhotoUrl:
-        'https://images.unsplash.com/photo-1556157382-97eda2d62296?auto=format&fit=crop&q=80&w=250',
-      nationalId: '19892691234567890',
-      dateOfBirth: '1989-11-25',
-      gender: 'male',
-      latitude: 23.7925,
-      longitude: 90.4078,
-      languagePreference: 'bn',
-      accountStatus: 'active',
-      verificationStatus: 'verified',
-      tomokTokenBalance: 35000.0,
-      roles: ['finance', 'customer'],
-      primaryRole: 'finance',
-      mandatoryAddress: {
-        id: 'addr-fin-09',
-        userId: 'usr-finance-09',
-        title: 'Finance & Treasury Headquarters',
-        userType: 'customer',
-        division: 'ঢাকা',
-        district: 'ঢাকা',
-        upazila: 'গুলশান',
-        unionName: 'গুলশান-২',
-        area: 'ট্রেজারি টাওয়ার, রোড ৪৪',
-        postalCode: '1212',
-        fullServiceAddress: 'ট্রেজারি টাওয়ার, রোড ৪৪, গুলশান-২, গুলশান, ঢাকা',
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-20T00:00:00.000Z',
-        updatedAt: '2026-01-20T00:00:00.000Z'
-      },
-      createdAt: '2026-01-20T00:00:00.000Z',
-      updatedAt: '2026-01-20T00:00:00.000Z'
-    },
-    {
-      id: 'usr-hr-10',
-      username: 'hr01',
-      email: 'hr@aponbazar.com',
-      fullName: 'মাহবুবা আক্তার (HR Officer)',
-      mobileNumber: '01819887766',
-      aponUniqueId: 'AponHR-000001',
-      permanentMemberId: 'AponHR-000001',
-      finalRole: 'hr',
-      profilePhotoUrl:
-        'https://images.unsplash.com/photo-1580489944761-15a19d654956?auto=format&fit=crop&q=80&w=250',
-      nationalId: '19932691234567891',
-      dateOfBirth: '1993-02-14',
-      gender: 'female',
-      latitude: 23.7925,
-      longitude: 90.4078,
-      languagePreference: 'bn',
-      accountStatus: 'active',
-      verificationStatus: 'verified',
-      tomokTokenBalance: 22000.0,
-      roles: ['hr', 'customer'],
-      primaryRole: 'hr',
-      mandatoryAddress: {
-        id: 'addr-hr-10',
-        userId: 'usr-hr-10',
-        title: 'Human Resources Department',
-        userType: 'customer',
-        division: 'ঢাকা',
-        district: 'ঢাকা',
-        upazila: 'গুলশান',
-        unionName: 'গুলশান-২',
-        area: 'ট্যালেন্ট হাউস, রোড ৩৮',
-        postalCode: '1212',
-        fullServiceAddress: 'ট্যালেন্ট হাউস, রোড ৩৮, গুলশান-২, গুলশান, ঢাকা',
-        isMandatoryServiceAddress: true,
-        createdAt: '2026-01-22T00:00:00.000Z',
-        updatedAt: '2026-01-22T00:00:00.000Z'
-      },
-      createdAt: '2026-01-22T00:00:00.000Z',
-      updatedAt: '2026-01-22T00:00:00.000Z'
     }
   ];
 }
 
 function sanitizeGeneralUser(user: any): StoredGeneralUserRecord {
   const { passwordHash: _ph, password: _pw, ...rest } = user || {};
-  return rest as StoredGeneralUserRecord;
+  const primaryRole = normalizeUserRole(rest.primaryRole);
+  const roles = normalizeRoleList(rest.roles, primaryRole);
+  return {
+    ...rest,
+    primaryRole,
+    roles,
+    finalRole: primaryRole
+  } as StoredGeneralUserRecord;
 }
 
 export function createGeneralUsersProfileStore(
@@ -392,6 +164,38 @@ export function createGeneralUsersProfileStore(
     fs.renameSync(tmpPath, storePath);
   }
 
+  function normalizeStoredRecord(rec: StoredGeneralUserRecord): { record: StoredGeneralUserRecord; changed: boolean } {
+    const normPrimary = rec.id === FIXED_ROOT_SUPER_ADMIN_ID ? 'super_admin' : normalizeUserRole(rec.primaryRole);
+    const normRoles =
+      rec.id === FIXED_ROOT_SUPER_ADMIN_ID
+        ? normalizeRoleList(
+            (rec.roles || []).filter((r) => (r as string) !== 'founder'),
+            'super_admin'
+          )
+        : normalizeRoleList(rec.roles, normPrimary);
+    let nextHash = rec.passwordHash;
+    let hashAdded = false;
+    if (!nextHash && rec.id === FIXED_ROOT_SUPER_ADMIN_ID) {
+      nextHash = scryptHashPassword('Admin@2026');
+      hashAdded = true;
+    }
+    const changed =
+      hashAdded ||
+      rec.primaryRole !== normPrimary ||
+      rec.finalRole !== normPrimary ||
+      JSON.stringify(rec.roles) !== JSON.stringify(normRoles);
+    return {
+      changed,
+      record: {
+        ...rec,
+        primaryRole: normPrimary,
+        finalRole: normPrimary,
+        roles: normRoles,
+        ...(nextHash ? { passwordHash: nextHash } : {})
+      }
+    };
+  }
+
   function loadRawStore(): GeneralUsersStorePayload {
     const seeds = buildSeededGeneralUsers();
     if (fs.existsSync(storePath)) {
@@ -399,14 +203,29 @@ export function createGeneralUsersProfileStore(
         const raw = fs.readFileSync(storePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<GeneralUsersStorePayload>;
         if (Array.isArray(parsed?.users)) {
-          return {
+          let changed = false;
+          const normalizedUsers = (parsed.users as StoredGeneralUserRecord[]).map((u) => {
+            const res = normalizeStoredRecord(u);
+            if (res.changed) changed = true;
+            return res.record;
+          });
+          // Ensure immutable root super admin is always present
+          if (!normalizedUsers.some((u) => u.id === FIXED_ROOT_SUPER_ADMIN_ID)) {
+            normalizedUsers.unshift(seeds[0]);
+            changed = true;
+          }
+          const payload: GeneralUsersStorePayload = {
             version: parsed.version || 1,
             updatedAt: parsed.updatedAt || new Date().toISOString(),
-            users: parsed.users as StoredGeneralUserRecord[]
+            users: normalizedUsers
           };
+          if (changed) {
+            writeAtomicSync(payload);
+          }
+          return payload;
         }
       } catch (err) {
-        console.error('[GeneralUsersProfileStore] Failed reading raw store, recreating seeds:', err);
+        console.error('[GeneralUsersProfileStore] Failed reading raw store, recreating root admin:', err);
       }
     }
 
@@ -577,14 +396,7 @@ export function createGeneralUsersProfileStore(
           };
         }
 
-        // Known seeded default passwords for privileged demo accounts when passwordHash isn't initialized yet
-        const defaultCredentialById: Record<string, string> = {
-          [FIXED_ROOT_SUPER_ADMIN_ID]: 'Admin@2026',
-          'usr-finance-09': 'Finance@2026',
-          'usr-hr-10': 'Hr@2026'
-        };
-        const expectedSeedPass = defaultCredentialById[match.id];
-
+        // Verify password hash cleanly
         if (match.passwordHash) {
           if (!password || !scryptVerifyPassword(password, match.passwordHash)) {
             return {
@@ -594,8 +406,8 @@ export function createGeneralUsersProfileStore(
               message: 'লগইন আইডি বা পাসওয়ার্ড সঠিক নয়!'
             };
           }
-        } else if (expectedSeedPass) {
-          if (!password || password.trim() !== expectedSeedPass) {
+        } else if (match.id === FIXED_ROOT_SUPER_ADMIN_ID) {
+          if (!password || password.trim() !== 'Admin@2026') {
             return {
               matchedAccountRecord: true,
               authenticated: false,
@@ -603,13 +415,20 @@ export function createGeneralUsersProfileStore(
               message: 'লগইন আইডি বা পাসওয়ার্ড সঠিক নয়!'
             };
           }
+        } else {
+          return {
+            matchedAccountRecord: true,
+            authenticated: false,
+            statusCode: 401,
+            message: 'অ্যাকাউন্টের পাসওয়ার্ড এখনো সেট করা হয়নি। অনুগ্রহ করে পাসওয়ার্ড রিসেট করুন।'
+          };
         }
 
         const nowIso = new Date().toISOString();
         const updated: StoredGeneralUserRecord = {
           ...match,
-          ...(expectedSeedPass && !match.passwordHash
-            ? { passwordHash: scryptHashPassword(expectedSeedPass) }
+          ...(!match.passwordHash && match.id === FIXED_ROOT_SUPER_ADMIN_ID
+            ? { passwordHash: scryptHashPassword('Admin@2026') }
             : {}),
           lastLogin: nowIso
         };
@@ -686,8 +505,12 @@ export function createGeneralUsersProfileStore(
         tradeLicenseBusinessName?: string;
         tradeLicenseNumber?: string;
         dealerOwnerName?: string;
-        zoneId?: string;
-        zoneName?: string;
+        divisionId?: string | null;
+        districtId?: string | null;
+        upazilaId?: string | null;
+        zoneId?: string | null;
+        zoneName?: string | null;
+        territoryAssignment?: TerritoryAssignment | null;
         vehicleType?: string;
         vehicleRegNumber?: string;
         motorcycleModel?: string;
@@ -861,14 +684,31 @@ export function createGeneralUsersProfileStore(
           }
         }
 
+        if (params.allowAdminFields) {
+          if (up.primaryRole !== undefined && !isApprovedRole(up.primaryRole)) {
+            return {
+              success: false,
+              statusCode: 400,
+              message: `অবৈধ রোল '${up.primaryRole}'। শুধুমাত্র অনুমোদিত ১২টি রোল গ্রহণযোগ্য।`
+            };
+          }
+          if (Array.isArray(up.roles) && up.roles.some((r) => !isApprovedRole(r))) {
+            return {
+              success: false,
+              statusCode: 400,
+              message: 'অবৈধ রোল তালিকা! শুধুমাত্র অনুমোদিত ১২টি রোল গ্রহণযোগ্য।'
+            };
+          }
+        }
+
         const nowIso = new Date().toISOString();
         const defaultUserType: ServiceAddress['userType'] =
           existing.primaryRole === 'delivery_rider'
             ? 'delivery_rider'
-            : existing.primaryRole === 'operations_partner'
-            ? 'operations_partner'
-            : existing.primaryRole === 'vendor' || existing.primaryRole === 'dealer'
-            ? 'vendor'
+            : existing.primaryRole === 'upazila_admin'
+            ? 'upazila_admin'
+            : existing.primaryRole === 'seller'
+            ? 'seller'
             : 'customer';
 
         const nextAddress = mergeAddress(
@@ -879,21 +719,28 @@ export function createGeneralUsersProfileStore(
         );
 
         const isVendorOrDealerUser =
-          existing.primaryRole === 'dealer' ||
-          existing.primaryRole === 'vendor' ||
-          existing.primaryRole === 'vendor_dealer_shop' ||
-          existing.roles.includes('dealer') ||
-          existing.roles.includes('vendor');
+          existing.primaryRole === 'seller' ||
+          existing.roles.includes('seller');
 
         let nextZoneId =
-          up.zoneId !== undefined ? String(up.zoneId).trim() : existing.zoneId;
+          up.zoneId === null || up.zoneId === ''
+            ? undefined
+            : up.zoneId !== undefined
+            ? String(up.zoneId).trim()
+            : existing.zoneId;
         let nextZoneName =
-          up.zoneName !== undefined ? String(up.zoneName).trim() : existing.zoneName;
+          up.zoneId === null || up.zoneId === '' || up.zoneName === null || up.zoneName === ''
+            ? undefined
+            : up.zoneName !== undefined
+            ? String(up.zoneName).trim()
+            : existing.zoneName;
         let finalAddress = nextAddress;
 
-        if (isVendorOrDealerUser || up.zoneId !== undefined || up.zoneName !== undefined) {
-          const cleanIncId = up.zoneId !== undefined ? String(up.zoneId).trim() : undefined;
-          const cleanIncName = up.zoneName !== undefined ? String(up.zoneName).trim() : undefined;
+        const hasExplicitGeoClear = up.zoneId === null || up.zoneId === '';
+
+        if (!hasExplicitGeoClear && (isVendorOrDealerUser || up.zoneId !== undefined || up.zoneName !== undefined)) {
+          const cleanIncId = up.zoneId !== undefined && up.zoneId !== null ? String(up.zoneId).trim() : undefined;
+          const cleanIncName = up.zoneName !== undefined && up.zoneName !== null ? String(up.zoneName).trim() : undefined;
           const addrGeoChanged = Boolean(
             up.mandatoryAddress &&
               ((up.mandatoryAddress.division !== undefined &&
@@ -932,6 +779,11 @@ export function createGeneralUsersProfileStore(
                 division: refreshGeo ? resolvedZone.division_name : finalAddress.division,
                 district: refreshGeo ? resolvedZone.district_name : finalAddress.district,
                 upazila: refreshGeo ? resolvedZone.upazila_name : finalAddress.upazila,
+                divisionId: resolvedZone.division_id,
+                districtId: resolvedZone.district_id,
+                upazilaId: resolvedZone.upazila_id,
+                zoneId: resolvedZone.zone_id,
+                zoneName: `${resolvedZone.zone_name_bn} (${resolvedZone.zone_name})`,
                 updatedAt: nowIso
               };
             }
@@ -985,8 +837,28 @@ export function createGeneralUsersProfileStore(
             up.dealerOwnerName !== undefined
               ? String(up.dealerOwnerName).trim()
               : existing.dealerOwnerName,
+          divisionId:
+            up.divisionId === null || up.divisionId === ''
+              ? undefined
+              : up.divisionId !== undefined
+              ? String(up.divisionId).trim()
+              : existing.divisionId,
+          districtId:
+            up.districtId === null || up.districtId === ''
+              ? undefined
+              : up.districtId !== undefined
+              ? String(up.districtId).trim()
+              : existing.districtId,
+          upazilaId:
+            up.upazilaId === null || up.upazilaId === ''
+              ? undefined
+              : up.upazilaId !== undefined
+              ? String(up.upazilaId).trim()
+              : existing.upazilaId,
           zoneId: nextZoneId,
           zoneName: nextZoneName,
+          territoryAssignment:
+            up.territoryAssignment !== undefined ? up.territoryAssignment : existing.territoryAssignment,
           vehicleType:
             up.vehicleType !== undefined ? String(up.vehicleType).trim() : existing.vehicleType,
           vehicleRegNumber:
@@ -1007,14 +879,22 @@ export function createGeneralUsersProfileStore(
           roles:
             params.allowAdminFields && Array.isArray(up.roles) && up.roles.length > 0
               ? existing.id === FIXED_ROOT_SUPER_ADMIN_ID
-                ? Array.from(new Set<UserRole>(['super_admin', ...up.roles]))
-                : up.roles
+                ? normalizeRoleList(['super_admin', ...up.roles], 'super_admin')
+                : normalizeRoleList(up.roles, up.primaryRole || existing.primaryRole)
+              : params.allowAdminFields && up.primaryRole
+              ? normalizeRoleList(existing.roles, up.primaryRole)
               : existing.roles,
           primaryRole:
             params.allowAdminFields && up.primaryRole
               ? existing.id === FIXED_ROOT_SUPER_ADMIN_ID
                 ? 'super_admin'
-                : up.primaryRole
+                : normalizeUserRole(up.primaryRole)
+              : existing.primaryRole,
+          finalRole:
+            params.allowAdminFields && up.primaryRole
+              ? existing.id === FIXED_ROOT_SUPER_ADMIN_ID
+                ? 'super_admin'
+                : normalizeUserRole(up.primaryRole)
               : existing.primaryRole,
           accountStatus:
             params.allowAdminFields && up.accountStatus
@@ -1110,6 +990,388 @@ export function createGeneralUsersProfileStore(
           statusCode: 200,
           message: `User '${target.fullName}' (${target.id}) successfully deleted from database.`
         };
+      });
+    },
+
+    createUser: async (params: {
+      id?: string;
+      username?: string;
+      email?: string;
+      fullName: string;
+      mobileNumber: string;
+      password: string;
+      primaryRole?: UserRole | string;
+      roles?: (UserRole | string)[];
+      accountStatus?: AccountStatus;
+      verificationStatus?: KycStatus;
+      mandatoryAddress?: Partial<ServiceAddress>;
+      divisionId?: string;
+      districtId?: string;
+      upazilaId?: string;
+      zoneId?: string;
+      zoneName?: string;
+      territoryAssignment?: UserProfile['territoryAssignment'];
+      shopName?: string;
+      businessType?: BusinessType;
+      tradeLicenseBusinessName?: string;
+      tradeLicenseNumber?: string;
+      dealerOwnerName?: string;
+      nationalId?: string;
+      dateOfBirth?: string;
+      gender?: Gender;
+      sponsorId?: string;
+      aponUniqueId?: string;
+      permanentMemberId?: string;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      user?: StoredGeneralUserRecord;
+    }> => {
+      return runWithCrossProcessLock(async () => {
+        const rawPayload = loadRawStore();
+        const fullName = String(params.fullName || '').trim();
+        const email = String(params.email || '').trim().toLowerCase();
+        const normMob = normalizeBdMobileServer(String(params.mobileNumber || ''));
+        const pw = String(params.password || '').trim();
+
+        if (!fullName) {
+          return { success: false, statusCode: 400, message: 'পূর্ণ নাম (Full Name) আবশ্যক।' };
+        }
+        if (email && !isValidEmailAddress(email)) {
+          return { success: false, statusCode: 400, message: 'সঠিক ও বৈধ ইমেইল ঠিকানা প্রদান করুন।' };
+        }
+        if (!normMob || normMob.length < 11) {
+          return { success: false, statusCode: 400, message: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর প্রদান করুন।' };
+        }
+        if (!pw || pw.length < 6) {
+          return { success: false, statusCode: 400, message: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' };
+        }
+
+        if (params.primaryRole !== undefined && !isApprovedRole(params.primaryRole)) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: `অবৈধ রোল '${params.primaryRole}'।`
+          };
+        }
+        if (Array.isArray(params.roles) && params.roles.some((r) => !isApprovedRole(r))) {
+          return { success: false, statusCode: 400, message: 'অবৈধ রোল তালিকা।' };
+        }
+
+        const primaryRole = normalizeUserRole(params.primaryRole || 'customer');
+        const roles = normalizeRoleList(params.roles, primaryRole);
+
+        if (email && rawPayload.users.some((u) => (u.email || '').trim().toLowerCase() === email)) {
+          return {
+            success: false,
+            statusCode: 409,
+            message: `ইমেইল '${email}' ইতিমধ্যেই ব্যবহৃত হচ্ছে।`
+          };
+        }
+        if (rawPayload.users.some((u) => normalizeBdMobileServer(u.mobileNumber) === normMob)) {
+          return {
+            success: false,
+            statusCode: 409,
+            message: `মোবাইল নম্বর '${normMob}' ইতিমধ্যেই ব্যবহৃত হচ্ছে।`
+          };
+        }
+
+        const username = (params.username || params.aponUniqueId || normMob).trim();
+        if (
+          rawPayload.users.some((u) => (u.username || '').trim().toLowerCase() === username.toLowerCase())
+        ) {
+          return {
+            success: false,
+            statusCode: 409,
+            message: `লগইন আইডি '${username}' ইতিমধ্যেই ব্যবহৃত হচ্ছে।`
+          };
+        }
+
+        if (externalCheck?.hasEmailOrUsernameConflict) {
+          const ext = await externalCheck.hasEmailOrUsernameConflict({
+            email,
+            username,
+            excludeIds: []
+          });
+          if (ext) {
+            return {
+              success: false,
+              statusCode: 409,
+              message: ext.message || 'ইমেইল বা লগইন আইডি ইতিমধ্যেই ব্যবহৃত হচ্ছে।'
+            };
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        const newId = params.id?.trim() || `usr-${primaryRole}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        const permId = params.permanentMemberId?.trim() || params.aponUniqueId?.trim() || newId;
+
+        const record: StoredGeneralUserRecord = {
+          id: newId,
+          username,
+          email,
+          fullName,
+          mobileNumber: normMob,
+          aponUniqueId: params.aponUniqueId?.trim() || permId,
+          permanentMemberId: permId,
+          finalRole: primaryRole,
+          primaryRole,
+          roles,
+          nationalId: params.nationalId?.trim(),
+          dateOfBirth: params.dateOfBirth?.trim(),
+          gender: params.gender,
+          shopName: params.shopName?.trim(),
+          businessType: params.businessType,
+          tradeLicenseBusinessName: params.tradeLicenseBusinessName?.trim(),
+          tradeLicenseNumber: params.tradeLicenseNumber?.trim(),
+          dealerOwnerName: params.dealerOwnerName?.trim(),
+          divisionId: params.divisionId?.trim() || undefined,
+          districtId: params.districtId?.trim() || undefined,
+          upazilaId: params.upazilaId?.trim() || undefined,
+          zoneId: params.zoneId?.trim() || undefined,
+          zoneName: params.zoneName?.trim() || undefined,
+          territoryAssignment: params.territoryAssignment ?? undefined,
+          sponsorId: params.sponsorId?.trim(),
+          languagePreference: 'bn',
+          accountStatus: params.accountStatus || 'active',
+          verificationStatus: params.verificationStatus || 'verified',
+          tomokTokenBalance: 0,
+          passwordHash: scryptHashPassword(pw),
+          mustChangePassword: false,
+          passwordUpdatedAt: nowIso,
+          mandatoryAddress: mergeAddress(undefined, params.mandatoryAddress, newId, primaryRole),
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+
+        const nextUsers = [record, ...rawPayload.users];
+        writeAtomicSync({
+          version: rawPayload.version,
+          updatedAt: nowIso,
+          users: nextUsers
+        });
+
+        return {
+          success: true,
+          statusCode: 201,
+          message: `নতুন অ্যাকাউন্ট '${record.fullName}' সফলভাবে তৈরি ও সংরক্ষণ করা হয়েছে!`,
+          user: sanitizeGeneralUser(record)
+        };
+      });
+    },
+
+    changeOwnPassword: async (params: {
+      identifierOrUserId: string;
+      currentPassword: string;
+      newPassword: string;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      user?: StoredGeneralUserRecord;
+    }> => {
+      return runWithCrossProcessLock(() => {
+        const rawPayload = loadRawStore();
+        const cleanId = (params.identifierOrUserId || '').trim();
+        const idx = rawPayload.users.findIndex((u) => matchesUserIdentifier(u, cleanId));
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' };
+        }
+
+        const target = rawPayload.users[idx];
+        const curr = String(params.currentPassword || '').trim();
+        const nextPw = String(params.newPassword || '').trim();
+
+        if (!curr) {
+          return { success: false, statusCode: 400, message: 'বর্তমান পাসওয়ার্ড প্রদান করুন।' };
+        }
+        if (target.passwordHash) {
+          if (!scryptVerifyPassword(curr, target.passwordHash)) {
+            return { success: false, statusCode: 401, message: 'বর্তমান পাসওয়ার্ডটি সঠিক নয়!' };
+          }
+        } else {
+          return { success: false, statusCode: 401, message: 'বর্তমান পাসওয়ার্ডটি সঠিক নয়!' };
+        }
+
+        if (nextPw.length < 6) {
+          return { success: false, statusCode: 400, message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!' };
+        }
+        if (nextPw === curr) {
+          return { success: false, statusCode: 400, message: 'নতুন পাসওয়ার্ডটি পুরনো পাসওয়ার্ড থেকে আলাদা হতে হবে!' };
+        }
+
+        const nowIso = new Date().toISOString();
+        const updated: StoredGeneralUserRecord = {
+          ...target,
+          passwordHash: scryptHashPassword(nextPw),
+          mustChangePassword: false,
+          passwordUpdatedAt: nowIso,
+          updatedAt: nowIso
+        };
+
+        const nextUsers = [...rawPayload.users];
+        nextUsers[idx] = updated;
+        writeAtomicSync({
+          version: rawPayload.version,
+          updatedAt: nowIso,
+          users: nextUsers
+        });
+
+        return {
+          success: true,
+          statusCode: 200,
+          message: 'পাসওয়ার্ড সফলভাবে পরিবর্তন ও ডাটাবেসে স্থায়ীভাবে সংরক্ষিত হয়েছে।',
+          user: sanitizeGeneralUser(updated)
+        };
+      });
+    },
+
+    resetPasswordBySuperAdmin: async (params: {
+      targetId: string;
+      newPassword: string;
+      forceChangeOnNextLogin?: boolean;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      user?: StoredGeneralUserRecord;
+    }> => {
+      return runWithCrossProcessLock(() => {
+        const rawPayload = loadRawStore();
+        const idx = rawPayload.users.findIndex((u) => matchesUserIdentifier(u, params.targetId));
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' };
+        }
+
+        const nextPw = String(params.newPassword || '').trim();
+        if (nextPw.length < 6) {
+          return { success: false, statusCode: 400, message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!' };
+        }
+
+        const nowIso = new Date().toISOString();
+        const target = rawPayload.users[idx];
+        const updated: StoredGeneralUserRecord = {
+          ...target,
+          passwordHash: scryptHashPassword(nextPw),
+          mustChangePassword: Boolean(params.forceChangeOnNextLogin ?? false),
+          passwordUpdatedAt: nowIso,
+          updatedAt: nowIso
+        };
+
+        const nextUsers = [...rawPayload.users];
+        nextUsers[idx] = updated;
+        writeAtomicSync({
+          version: rawPayload.version,
+          updatedAt: nowIso,
+          users: nextUsers
+        });
+
+        return {
+          success: true,
+          statusCode: 200,
+          message: `ব্যবহারকারী '${updated.fullName}' এর পাসওয়ার্ড স্থায়ীভাবে আপডেট করা হয়েছে।`,
+          user: sanitizeGeneralUser(updated)
+        };
+      });
+    },
+
+    updateStatusBySuperAdmin: async (params: {
+      targetId: string;
+      accountStatus: AccountStatus;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      user?: StoredGeneralUserRecord;
+    }> => {
+      return runWithCrossProcessLock(() => {
+        const rawPayload = loadRawStore();
+        const idx = rawPayload.users.findIndex((u) => matchesUserIdentifier(u, params.targetId));
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' };
+        }
+        const target = rawPayload.users[idx];
+        if (target.id === FIXED_ROOT_SUPER_ADMIN_ID && params.accountStatus !== 'active') {
+          return {
+            success: false,
+            statusCode: 403,
+            message: 'মূল সুপার এডমিন অ্যাকাউন্ট নিষ্ক্রিয় বা সাসপেন্ড করা যাবে না।'
+          };
+        }
+        const isSA = target.primaryRole === 'super_admin' || target.roles.includes('super_admin');
+        if (isSA && params.accountStatus !== 'active') {
+          const activeSA = rawPayload.users.filter(
+            (u) =>
+              (u.primaryRole === 'super_admin' || u.roles.includes('super_admin')) &&
+              u.accountStatus === 'active'
+          );
+          if (activeSA.length <= 1) {
+            return {
+              success: false,
+              statusCode: 403,
+              message: 'সিস্টেমের একমাত্র সক্রিয় সুপার এডমিন নিষ্ক্রিয় করা যাবে না।'
+            };
+          }
+        }
+        const nowIso = new Date().toISOString();
+        const updated: StoredGeneralUserRecord = {
+          ...target,
+          accountStatus: params.accountStatus,
+          updatedAt: nowIso
+        };
+        const nextUsers = [...rawPayload.users];
+        nextUsers[idx] = updated;
+        writeAtomicSync({
+          version: rawPayload.version,
+          updatedAt: nowIso,
+          users: nextUsers
+        });
+        return {
+          success: true,
+          statusCode: 200,
+          message: `অ্যাকাউন্ট '${updated.fullName}' এর স্ট্যাটাস '${params.accountStatus}' করা হয়েছে।`,
+          user: sanitizeGeneralUser(updated)
+        };
+      });
+    },
+
+    purgeConfirmedDemoUsers: async (protectIds?: Set<string>): Promise<{
+      removedIds: string[];
+      skippedIds: string[];
+    }> => {
+      return runWithCrossProcessLock(() => {
+        const rawPayload = loadRawStore();
+        const removedIds: string[] = [];
+        const skippedIds: string[] = [];
+        const nextUsers: StoredGeneralUserRecord[] = [];
+
+        for (const u of rawPayload.users) {
+          if (u.id === FIXED_ROOT_SUPER_ADMIN_ID) {
+            nextUsers.push(u);
+            continue;
+          }
+          if (CONFIRMED_DEMO_USER_IDS.has(u.id)) {
+            if (protectIds && protectIds.has(u.id)) {
+              skippedIds.push(u.id);
+              nextUsers.push(u);
+            } else {
+              removedIds.push(u.id);
+            }
+          } else {
+            nextUsers.push(u);
+          }
+        }
+
+        if (removedIds.length > 0) {
+          writeAtomicSync({
+            version: rawPayload.version,
+            updatedAt: new Date().toISOString(),
+            users: nextUsers
+          });
+        }
+
+        return { removedIds, skippedIds };
       });
     }
   };

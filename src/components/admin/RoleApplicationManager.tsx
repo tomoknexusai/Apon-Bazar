@@ -21,7 +21,7 @@ import {
   UpazilaOfficerQuota
 } from '../../types';
 import { BD_DIVISIONS, getDistrictsList, getUpazilasList } from '../../lib/bd-locations';
-import { canAccessRoleApplications } from '../../lib/rbac';
+import { canAccessRoleApplications, normalizeUserRole } from '../../lib/rbac';
 import {
   ShieldCheck,
   Building2,
@@ -56,8 +56,18 @@ export const RoleApplicationManager: React.FC = () => {
   const { language } = useLanguage();
   const { currentUser } = useAuth();
   const hasAccess = canAccessRoleApplications(currentUser);
-  const isSuperAdmin = currentUser?.primaryRole === 'super_admin' || currentUser?.roles?.includes('super_admin');
-  const isAdmin = isSuperAdmin || currentUser?.primaryRole === 'admin' || currentUser?.roles?.includes('admin');
+  const isSuperAdmin =
+    normalizeUserRole(currentUser?.primaryRole) === 'super_admin' ||
+    Boolean(currentUser?.roles?.some((r) => normalizeUserRole(r) === 'super_admin'));
+  const isAdmin =
+    isSuperAdmin ||
+    normalizeUserRole(currentUser?.primaryRole) === 'district_admin' ||
+    normalizeUserRole(currentUser?.primaryRole) === 'divisional_admin' ||
+    Boolean(
+      currentUser?.roles?.some((r) =>
+        ['district_admin', 'divisional_admin'].includes(normalizeUserRole(r))
+      )
+    );
   const {
     applications,
     putUnderReview,
@@ -109,7 +119,7 @@ export const RoleApplicationManager: React.FC = () => {
           <Lock className="w-8 h-8" />
         </div>
         <div className="space-y-2">
-          <span className="text-[11px] font-black tracking-widest uppercase text-red-400 bg-red-950/60 px-3 py-1 rounded-full border border-red-800">
+          <span className="text-[11px] font-black tracking-widest uppercase text-red-400 bg-red-950/60 px-3 py-1 rounded-md border border-red-800 inline-block">
             403 FORBIDDEN &bull; STRICT ACCESS CONTROL
           </span>
           <h2 className="text-xl font-bold text-white">
@@ -212,11 +222,11 @@ export const RoleApplicationManager: React.FC = () => {
       {/* Top Banner & Title */}
       <div className="p-6 rounded-3xl bg-gradient-to-r from-neutral-900 via-neutral-800 to-indigo-950 text-white shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4 border border-neutral-700">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-black uppercase tracking-wider bg-indigo-500/30 text-indigo-200 border border-indigo-400/30 px-2.5 py-0.5 rounded-full">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] font-black uppercase tracking-wider bg-indigo-500/30 text-indigo-200 border border-indigo-400/30 px-2.5 py-0.5 rounded-md">
               APPLICATION ROLE SYSTEM & AREA QUOTA CONTROL
             </span>
-            <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full font-bold">
+            <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-md font-bold">
               Strict 1 Admin/District & 1 Officer/Upazila
             </span>
           </div>
@@ -302,10 +312,10 @@ export const RoleApplicationManager: React.FC = () => {
             মোট আবেদন জমা
           </span>
           <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-black text-neutral-900 dark:text-white">
+            <span className="text-2xl font-black tabular-nums text-neutral-900 dark:text-white">
               {stats.totalApplications}
             </span>
-            <span className="text-xs font-bold text-amber-600 dark:text-amber-400 bg-amber-100 dark:bg-amber-950/50 px-2 py-0.5 rounded-full">
+            <span className="text-xs font-bold tabular-nums text-amber-600 dark:text-amber-400 bg-amber-100 dark:bg-amber-950/50 px-2 py-0.5 rounded-md">
               {stats.pendingApplications} অপেক্ষমাণ
             </span>
           </div>
@@ -313,13 +323,13 @@ export const RoleApplicationManager: React.FC = () => {
 
         <div className="p-4 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-xs space-y-1">
           <span className="text-[10px] uppercase font-bold text-neutral-500 dark:text-neutral-400 block">
-            জেলা অ্যাডমিন কোটা (১/জেলা)
+            জেলা এডমিন কোটা (১/জেলা)
           </span>
           <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-black text-indigo-600 dark:text-indigo-400">
+            <span className="text-2xl font-black tabular-nums text-indigo-600 dark:text-indigo-400">
               {stats.districtsOccupied} <span className="text-xs text-neutral-400 font-normal">/ {stats.totalDistricts}</span>
             </span>
-            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/50 px-2 py-0.5 rounded-full">
+            <span className="text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/50 px-2 py-0.5 rounded-md">
               {stats.districtsVacant} টি খালি
             </span>
           </div>
@@ -327,13 +337,13 @@ export const RoleApplicationManager: React.FC = () => {
 
         <div className="p-4 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-xs space-y-1">
           <span className="text-[10px] uppercase font-bold text-neutral-500 dark:text-neutral-400 block">
-            অপারেশনাল অফিসার (১/উপজেলা)
+            উপজেলা এডমিন / অপারেশনাল অফিসার
           </span>
           <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-black text-teal-600 dark:text-teal-400">
+            <span className="text-2xl font-black tabular-nums text-teal-600 dark:text-teal-400">
               {stats.upazilasOccupied} <span className="text-xs text-neutral-400 font-normal">/ {stats.totalUpazilas}</span>
             </span>
-            <span className="text-xs font-bold text-teal-600 dark:text-teal-400 bg-teal-100 dark:bg-teal-950/50 px-2 py-0.5 rounded-full">
+            <span className="text-xs font-bold tabular-nums text-teal-600 dark:text-teal-400 bg-teal-100 dark:bg-teal-950/50 px-2 py-0.5 rounded-md">
               {stats.upazilasVacant} টি খালি
             </span>
           </div>
@@ -341,13 +351,13 @@ export const RoleApplicationManager: React.FC = () => {
 
         <div className="p-4 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-xs space-y-1">
           <span className="text-[10px] uppercase font-bold text-neutral-500 dark:text-neutral-400 block">
-            সক্রিয় ডেলিভারি ম্যান
+            সক্রিয় ডেলিভারি রাইডার
           </span>
           <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+            <span className="text-2xl font-black tabular-nums text-emerald-600 dark:text-emerald-400">
               {stats.totalDeliveryMen}
             </span>
-            <span className="text-xs font-bold text-emerald-600 bg-emerald-100 dark:bg-emerald-950/50 px-2 py-0.5 rounded-full">
+            <span className="text-xs font-bold text-emerald-600 bg-emerald-100 dark:bg-emerald-950/50 px-2 py-0.5 rounded-md">
               আনলিমিটেড
             </span>
           </div>
@@ -382,9 +392,10 @@ export const RoleApplicationManager: React.FC = () => {
                 className="px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none font-bold cursor-pointer"
               >
                 <option value="all">সকল পদ (All Roles)</option>
-                <option value="admin">১. জেলা অ্যাডমিন</option>
-                <option value="operational_officer">২. অপারেশনাল অফিসার</option>
-                <option value="delivery_man">৩. ডেলিভারি ম্যান</option>
+                <option value="divisional_admin">১. বিভাগীয় এডমিন (Divisional Admin)</option>
+                <option value="district_admin">২. জেলা এডমিন (District Admin)</option>
+                <option value="upazila_admin">৩. উপজেলা এডমিন / অপারেশনাল অফিসার</option>
+                <option value="delivery_rider">৪. ডেলিভারি রাইডার (Delivery Rider)</option>
               </select>
             </div>
 
@@ -460,23 +471,27 @@ export const RoleApplicationManager: React.FC = () => {
                           {/* Role */}
                           <td className="px-4 py-3.5">
                             <span
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold ${
-                                app.roleType === 'admin'
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-extrabold ${
+                                app.roleType === 'divisional_admin'
+                                  ? 'bg-purple-100 text-purple-900 dark:bg-purple-950/60 dark:text-purple-200 border border-purple-200 dark:border-purple-800'
+                                  : app.roleType === 'district_admin'
                                   ? 'bg-indigo-100 text-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800'
-                                  : app.roleType === 'operational_officer'
+                                  : app.roleType === 'upazila_admin'
                                   ? 'bg-teal-100 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200 border border-teal-200 dark:border-teal-800'
                                   : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
                               }`}
                             >
-                              {app.roleType === 'admin' && <Building2 className="w-3.5 h-3.5" />}
-                              {app.roleType === 'operational_officer' && <Briefcase className="w-3.5 h-3.5" />}
-                              {app.roleType === 'delivery_man' && <Truck className="w-3.5 h-3.5" />}
+                              {(app.roleType === 'divisional_admin' || app.roleType === 'district_admin') && <Building2 className="w-3.5 h-3.5" />}
+                              {app.roleType === 'upazila_admin' && <Briefcase className="w-3.5 h-3.5" />}
+                              {app.roleType === 'delivery_rider' && <Truck className="w-3.5 h-3.5" />}
                               <span>
-                                {app.roleType === 'admin'
-                                  ? 'জেলা অ্যাডমিন'
-                                  : app.roleType === 'operational_officer'
-                                  ? 'অপারেশনাল অফিসার'
-                                  : 'ডেলিভারি ম্যান'}
+                                {app.roleType === 'divisional_admin'
+                                  ? 'বিভাগীয় এডমিন'
+                                  : app.roleType === 'district_admin'
+                                  ? 'জেলা এডমিন'
+                                  : app.roleType === 'upazila_admin'
+                                  ? 'উপজেলা এডমিন / অপারেশনাল অফিসার'
+                                  : 'ডেলিভারি রাইডার'}
                               </span>
                             </span>
                           </td>
@@ -502,25 +517,31 @@ export const RoleApplicationManager: React.FC = () => {
 
                           {/* Area Quota Status */}
                           <td className="px-4 py-3.5">
-                            {app.roleType === 'admin' && (
+                            {app.roleType === 'divisional_admin' && (
+                              <span className="text-[10px] font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/50 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800">
+                                বিভাগীয় কোটা
+                              </span>
+                            )}
+
+                            {app.roleType === 'district_admin' && (
                               <span
-                                className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                                className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${
                                   adminVac.isVacant || app.status === 'approved'
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300'
                                     : 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300'
                                 }`}
                               >
                                 {app.status === 'approved'
-                                  ? 'বর্তমান অ্যাডমিন'
+                                  ? 'বর্তমান এডমিন'
                                   : adminVac.isVacant
                                   ? 'আসন খালি (Vacant)'
                                   : 'আসন পূর্ণ (Occupied)'}
                               </span>
                             )}
 
-                            {app.roleType === 'operational_officer' && opsVac && (
+                            {app.roleType === 'upazila_admin' && opsVac && (
                               <span
-                                className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                                className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${
                                   opsVac.isVacant || app.status === 'approved'
                                     ? 'bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300'
                                     : 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300'
@@ -534,8 +555,8 @@ export const RoleApplicationManager: React.FC = () => {
                               </span>
                             )}
 
-                            {app.roleType === 'delivery_man' && (
-                              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
+                            {app.roleType === 'delivery_rider' && (
+                              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
                                 আনলিমিটেড
                               </span>
                             )}
@@ -544,7 +565,7 @@ export const RoleApplicationManager: React.FC = () => {
                           {/* Status */}
                           <td className="px-4 py-3.5">
                             <span
-                              className={`text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-full border flex items-center gap-1 w-fit ${
+                              className={`text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-md border flex items-center gap-1 w-fit ${
                                 app.status === 'approved'
                                   ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200'
                                   : app.status === 'under_review'
@@ -569,7 +590,7 @@ export const RoleApplicationManager: React.FC = () => {
                               </span>
                             </span>
                             {app.assignedRoleUniqueId && (
-                              <span className="text-[10px] font-mono text-emerald-600 font-bold block mt-1">
+                              <span className="text-[10px] font-mono tabular-nums text-emerald-600 font-bold block mt-1">
                                 আইডি: {app.assignedRoleUniqueId}
                               </span>
                             )}
@@ -702,7 +723,7 @@ export const RoleApplicationManager: React.FC = () => {
                     {dist.divisionName}
                   </span>
                   <span
-                    className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full border ${
+                    className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-md border ${
                       dist.hasActiveAdmin
                         ? 'bg-indigo-100 text-indigo-800 border-indigo-300 dark:bg-indigo-950 dark:text-indigo-200'
                         : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200'
@@ -794,7 +815,7 @@ export const RoleApplicationManager: React.FC = () => {
                     {upz.districtName}
                   </span>
                   <span
-                    className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full border ${
+                    className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-md border ${
                       upz.hasActiveOfficer
                         ? 'bg-teal-100 text-teal-800 border-teal-300 dark:bg-teal-950 dark:text-teal-200'
                         : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200'
@@ -867,11 +888,13 @@ export const RoleApplicationManager: React.FC = () => {
                 <div>
                   <span className="text-neutral-500 font-bold block">আবেদনকৃত পদ:</span>
                   <span className="font-extrabold text-neutral-900 dark:text-white">
-                    {viewingApp.roleType === 'admin'
-                      ? 'জেলা অ্যাডমিন (District Admin)'
-                      : viewingApp.roleType === 'operational_officer'
-                      ? 'অপারেশনাল অফিসার (Operational Officer)'
-                      : 'প্রোডাক্ট ডেলিভারি ম্যান (Delivery Rider)'}
+                    {viewingApp.roleType === 'divisional_admin'
+                      ? 'বিভাগীয় এডমিন (Divisional Admin)'
+                      : viewingApp.roleType === 'district_admin'
+                      ? 'জেলা এডমিন (District Admin)'
+                      : viewingApp.roleType === 'upazila_admin'
+                      ? 'উপজেলা এডমিন / অপারেশনাল অফিসার'
+                      : 'ডেলিভারি রাইডার (Delivery Rider)'}
                   </span>
                 </div>
 

@@ -13,7 +13,9 @@ import { OrderRoutingManagerHub } from '../shop/OrderRoutingManagerHub';
 import {
   getAllDeliveryZones,
   getZoneById,
-  resolveDealerZone
+  resolveDealerZone,
+  isSameZone,
+  tryResolveZoneFromAddress
 } from '../../services/DeliveryZoneService';
 import { getProductStockLocation } from '../../services/DealerInventoryService';
 import { calculateProductPricing } from '../../lib/pricing';
@@ -120,9 +122,27 @@ export const VendorDashboard: React.FC = () => {
     currentUser?.mandatoryAddress?.shopName
   ]);
 
-  const vendorProducts = products.filter(
-    (p) => !currentUser?.id || !p.vendorId || p.vendorId === currentUser.id || true
-  );
+  const vendorProducts = products.filter((p) => {
+    if (!currentUser?.id) return true;
+    const ownedByVendor = p.vendorId === currentUser.id || p.dealer_id === currentUser.id;
+    const prodZoneId =
+      p.zone_id || tryResolveZoneFromAddress({ upazila: p.upazila, district: p.district })?.zone_id;
+    const inDealerZone = Boolean(dealerZone?.zone_id && prodZoneId && isSameZone(prodZoneId, dealerZone.zone_id));
+    return ownedByVendor || inDealerZone;
+  });
+
+  const dealerOrders = orders.filter((o) => {
+    const matchesId =
+      o.assignedDealerId === currentUser?.id ||
+      o.logistics?.dealerId === currentUser?.id ||
+      o.logistics?.vendorId === currentUser?.id;
+    const matchesZone = Boolean(
+      dealerZone?.zone_id &&
+        o.zoneSnapshot?.dealerZone?.zone_id &&
+        isSameZone(o.zoneSnapshot.dealerZone.zone_id, dealerZone.zone_id)
+    );
+    return matchesId || matchesZone;
+  });
 
   const handleZoneSelectionChange = (newZoneId: string) => {
     setSelectedZoneId(newZoneId);
@@ -157,7 +177,7 @@ export const VendorDashboard: React.FC = () => {
       return;
     }
     if (!outletAddress.trim()) {
-      setSaveError('আউটলেটের পূর্ণ ঠিকানা প্রদান করা আবশ্যক।');
+      setSaveError('পূর্ণাঙ্গ ডেলিভারি ও সার্ভিস ঠিকানা প্রদান করা আবশ্যক। (Full Service Address is required.)');
       return;
     }
 
@@ -259,9 +279,10 @@ export const VendorDashboard: React.FC = () => {
                 <span className="text-[11px] font-bold tracking-wider uppercase text-emerald-300">
                   নির্ধারিত ডিলার ডেলিভারি জোন (Registered Dealer Zone)
                 </span>
-                <h3 className="text-xl font-black text-white flex items-center gap-2">
+                <h3 className="text-xl font-black text-white flex flex-wrap items-center gap-2">
                   <span>{dealerZone.zone_name_bn}</span>
-                  <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-400/40">
+                  <span aria-hidden="true" className="text-emerald-400">·</span>
+                  <span className="text-xs font-mono font-bold text-emerald-200 tabular-nums">
                     ID: {dealerZone.zone_id}
                   </span>
                 </h3>
@@ -276,6 +297,11 @@ export const VendorDashboard: React.FC = () => {
               <span>•</span>
               <span>পয়েন্ট: <strong>{dealerZone.zone_point_name}</strong></span>
             </div>
+            {(currentUser?.mandatoryAddress?.fullServiceAddress || outletAddress) && (
+              <p className="text-xs text-emerald-100/95 pt-1 whitespace-pre-line">
+                ঠিকানা: <strong className="text-white">{currentUser?.mandatoryAddress?.fullServiceAddress || outletAddress}</strong>
+              </p>
+            )}
           </div>
 
           <div className="bg-white/10 backdrop-blur-md rounded-2xl p-3 border border-white/20 text-xs shrink-0 max-w-xs space-y-1">
@@ -297,14 +323,8 @@ export const VendorDashboard: React.FC = () => {
             <Store className="w-5 h-5" />
             <h3>{t('shopDetails')}</h3>
           </div>
-          <span
-            className={`px-3 py-1 rounded-full text-xs font-bold ${
-              isApproved
-                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                : 'bg-emerald-50 text-emerald-700'
-            }`}
-          >
-            {isApproved ? 'অনুমোদিত ডিলার (Approved Outlet)' : 'যাচাই করা হচ্ছে'}
+          <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+            {isApproved ? 'অনুমোদিত ডিলার · Approved Outlet' : 'যাচাই করা হচ্ছে'}
           </span>
         </div>
 
@@ -393,16 +413,44 @@ export const VendorDashboard: React.FC = () => {
             </div>
 
             <div className="space-y-1 md:col-span-2">
-              <label className="font-semibold text-neutral-700 dark:text-neutral-300">
-                আউটলেটের ঠিকানা
+              <label
+                htmlFor="vendor-full-service-address"
+                className="font-semibold text-neutral-700 dark:text-neutral-300 block"
+              >
+                {language === 'bn'
+                  ? 'পূর্ণাঙ্গ ডেলিভারি ও সার্ভিস ঠিকানা (Full Service Address) *'
+                  : 'Full Service Address *'}
               </label>
-              <input
-                type="text"
+              <textarea
+                id="vendor-full-service-address"
+                name="fullServiceAddress"
+                rows={3}
                 value={outletAddress}
-                onChange={(e) => setOutletAddress(e.target.value)}
-                required
-                className="w-full bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl p-2.5 text-neutral-900 dark:text-white"
+                onChange={(e) => {
+                  setOutletAddress(e.target.value);
+                  if (saveError && e.target.value.trim()) setSaveError('');
+                }}
+                placeholder={
+                  language === 'bn'
+                    ? 'সম্পূর্ণ দোকান/আউটলেট নম্বর, রোড, বাজার, এলাকা, উপজেলা ও জেলা লিখুন...'
+                    : 'Enter complete shop/outlet no, road, market, area, upazila and district...'
+                }
+                className={`w-full bg-neutral-50 dark:bg-neutral-800 border rounded-xl p-2.5 text-neutral-900 dark:text-white leading-relaxed resize-y min-h-[80px] focus:ring-2 focus:ring-emerald-500 ${
+                  !outletAddress.trim()
+                    ? 'border-rose-400 dark:border-rose-700'
+                    : 'border-neutral-300 dark:border-neutral-700'
+                }`}
               />
+              {!outletAddress.trim() && (
+                <p role="alert" className="text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1 pt-0.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {language === 'bn'
+                      ? 'পূর্ণাঙ্গ ডেলিভারি ও সার্ভিস ঠিকানা প্রদান করা আবশ্যক। (Full Service Address is required.)'
+                      : 'Full Service Address is required.'}
+                  </span>
+                </p>
+              )}
             </div>
           </div>
 
@@ -448,11 +496,18 @@ export const VendorDashboard: React.FC = () => {
               key={p.id}
               className="p-3 bg-neutral-50 dark:bg-neutral-800/60 rounded-2xl border border-neutral-200 dark:border-neutral-700 flex items-center gap-3"
             >
-              <img
-                src={p.images?.[0] || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&q=80&w=400'}
-                alt={p.titleBn || p.title || 'Product'}
-                className="w-14 h-14 rounded-xl object-cover shrink-0"
-              />
+              {p.images?.[0] ? (
+                <img
+                  src={p.images[0]}
+                  alt={p.titleBn || p.title || 'Product'}
+                  referrerPolicy="no-referrer"
+                  className="w-14 h-14 rounded-xl object-cover shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-14 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center shrink-0">
+                  <Package className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                </div>
+              )}
               <div className="min-w-0 flex-1 space-y-1">
                 <h4 className="font-bold text-neutral-900 dark:text-white truncate">{p.titleBn || p.title || 'পণ্য'}</h4>
                 <p className="text-[10px] text-neutral-500 font-mono">SKU: {p.sku || 'N/A'}</p>
@@ -476,8 +531,84 @@ export const VendorDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Dealer Order Routing & Fulfillment Hub */}
-      <OrderRoutingManagerHub role="dealer" title="ডিলার ও আউটলেট অর্ডার প্রসেসিং হাব (Role: Dealer)" />
+      {/* Dealer Order Rider & Delivery Status Panel */}
+      <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-3xl p-6 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-3">
+          <div className="flex items-center gap-2 text-neutral-900 dark:text-white font-bold text-base">
+            <ShoppingBag className="w-5 h-5 text-emerald-600" />
+            <h3>ডিলার অর্ডার, রাইডার ও আউট-অব-জোন ডেলিভারি স্ট্যাটাস</h3>
+          </div>
+          <span className="text-xs font-mono font-bold text-neutral-600 dark:text-neutral-300 tabular-nums">
+            মোট অর্ডার: {dealerOrders.length} টি
+          </span>
+        </div>
+
+        {dealerOrders.length === 0 ? (
+          <div className="p-6 text-center text-xs text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-800/40 rounded-2xl">
+            এই ডিলার জোনে এখনো কোনো অর্ডার আসেনি।
+          </div>
+        ) : (
+          <div className="overflow-x-auto border border-neutral-200 dark:border-neutral-800 rounded-2xl">
+            <table className="w-full text-xs text-left border-collapse">
+              <thead className="bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-bold border-b border-neutral-200 dark:border-neutral-700">
+                <tr>
+                  <th className="p-3">অর্ডার আইডি</th>
+                  <th className="p-3">গ্রাহক ও জোন</th>
+                  <th className="p-3">ডেলিভারি ক্যাটাগরি</th>
+                  <th className="p-3">রাইডার ও অনুমোদন স্ট্যাটাস</th>
+                  <th className="p-3 text-right">ডেলিভারি চার্জ</th>
+                  <th className="p-3 text-right">মোট মূল্য</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {dealerOrders.map((order) => {
+                  const ooz = order.outOfZoneDeliveryRequest;
+                  return (
+                    <tr key={order.id} className="hover:bg-neutral-50 dark:hover:bg-neutral-800/50">
+                      <td className="p-3 font-mono font-bold text-neutral-900 dark:text-white tabular-nums">
+                        {order.id}
+                      </td>
+                      <td className="p-3">
+                        <span className="font-bold text-neutral-900 dark:text-white block">{order.customerName}</span>
+                        <span className="text-[11px] text-neutral-500">
+                          {order.zoneSnapshot?.customerZone?.zone_name_bn || order.shippingAddress?.upazila}
+                        </span>
+                      </td>
+                      <td className="p-3 font-semibold text-neutral-800 dark:text-neutral-200">
+                        {order.deliveryCategory === 'OUT_OF_ZONE' ? 'Out-of-Zone' : 'Within-Zone'}
+                      </td>
+                      <td className="p-3">
+                        <span className="font-bold text-neutral-900 dark:text-white block">
+                          {order.assignedDeliveryRiderName || order.logistics?.riderName || 'অ্যাসাইন অপেক্ষমাণ'}
+                        </span>
+                        {ooz && ooz.status !== 'none' && (
+                          <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 block">
+                            {ooz.status === 'pending_officer_approval' && 'অফিসার অনুমোদন অপেক্ষমাণ'}
+                            {ooz.status === 'approved_pending_customer_consent' && 'গ্রাহক সম্মতি অপেক্ষমাণ'}
+                            {ooz.status === 'customer_consented' && 'গ্রাহক অনুমোদিত ও রাইডার কনফার্মড'}
+                            {ooz.status === 'pending_no_rider' && 'কোনো রাইডার ফ্রি নেই (Pending)'}
+                            {ooz.status === 'rejected_by_officer' && 'অফিসার কর্তৃক প্রত্যাখ্যাত'}
+                            {ooz.status === 'customer_declined' && 'গ্রাহক অতিরিক্ত চার্জ বাতিল করেছেন'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3 text-right font-mono font-bold text-neutral-900 dark:text-white tabular-nums">
+                        ৳{(order.shippingCharge ?? 0).toLocaleString()}
+                      </td>
+                      <td className="p-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        ৳{(order.grandTotal ?? 0).toLocaleString()}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Seller Order Routing & Fulfillment Hub */}
+      <OrderRoutingManagerHub role="seller" title="সেলার ও আউটলেট অর্ডার প্রসেসিং হাব (Role: Seller)" />
 
       {/* Sales & Commission Preview Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

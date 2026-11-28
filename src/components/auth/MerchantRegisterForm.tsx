@@ -253,7 +253,7 @@ export const MerchantRegisterForm: React.FC<MerchantRegisterFormProps> = ({
         const existingDealer = allUsers?.find(
           (u) =>
             (u.email || '').toLowerCase() === normalizedEmail &&
-            (u.primaryRole === 'dealer' || (u.roles && u.roles.includes('dealer')))
+            (u.primaryRole === 'seller' || (u.roles && u.roles.includes('seller')))
         );
         if (existingDealer) {
           errors.email = isBn
@@ -313,7 +313,7 @@ export const MerchantRegisterForm: React.FC<MerchantRegisterFormProps> = ({
         mobileNumber: trimmedMobile,
         email: trimmedEmail,
         password: password.trim(),
-        role: 'dealer',
+        role: 'seller',
         shopName: trimmedShop,
         businessType: category,
         tradeLicenseNumber: trimmedTradeLicense,
@@ -331,9 +331,9 @@ export const MerchantRegisterForm: React.FC<MerchantRegisterFormProps> = ({
         throw new Error(isBn ? 'সেলার অ্যাকাউন্ট তৈরি করা সম্ভব হয়নি।' : 'Failed to create merchant account.');
       }
 
-      // Auto-activate Dealer role
+      // Auto-activate Seller role
       if (setActiveRole) {
-        setActiveRole('dealer');
+        setActiveRole('seller');
       }
 
       const dealerId = newSeller.permanentMemberId || newSeller.id;
@@ -396,7 +396,7 @@ export const MerchantRegisterForm: React.FC<MerchantRegisterFormProps> = ({
         </div>
 
         <div className="space-y-2">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
             <Sparkles className="w-3.5 h-3.5 text-amber-600" />
             <span>{isBn ? 'রেজিস্ট্রেশন সফল' : 'Registration Successful'}</span>
           </span>
@@ -491,7 +491,7 @@ export const MerchantRegisterForm: React.FC<MerchantRegisterFormProps> = ({
             id="btn-go-merchant-dashboard"
             onClick={() => {
               if (typeof window !== 'undefined') {
-                window.history.pushState({}, '', '/dealer/dashboard');
+                window.history.pushState({}, '', '/seller/dashboard');
                 window.dispatchEvent(new Event('popstate'));
               }
             }}
@@ -549,8 +549,8 @@ export const MerchantRegisterForm: React.FC<MerchantRegisterFormProps> = ({
               <Store className="w-6 h-6" />
             </div>
             <div>
-              <span className="text-[10px] font-black uppercase tracking-wider bg-white/25 px-2.5 py-0.5 rounded-full inline-block mb-1">
-                {isBn ? 'মার্চেন্ট / ডিলার পোর্টাল' : 'Merchant & Dealer Program'}
+              <span className="text-[10px] font-black uppercase tracking-wider bg-white/25 px-2.5 py-0.5 rounded-md inline-block mb-1">
+                {isBn ? 'মার্চেন্ট / ডিলার পোর্টাল' : 'Merchant & Seller Program'}
               </span>
               <h1 className="text-xl sm:text-2xl font-black tracking-tight leading-tight">
                 {isBn ? 'Seller / Dealer / Merchant Registration' : 'Seller / Dealer / Merchant Registration'}
@@ -805,7 +805,7 @@ export const MerchantRegisterForm: React.FC<MerchantRegisterFormProps> = ({
               <label className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
                 {isBn ? 'ট্রেড লাইসেন্স / এনআইডি নম্বর' : 'Trade License / NID'}
               </label>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700">
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700">
                 {isBn ? 'ঐচ্ছিক' : 'Optional'}
               </span>
             </div>

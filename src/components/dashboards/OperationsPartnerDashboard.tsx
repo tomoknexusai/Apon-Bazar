@@ -49,15 +49,15 @@ export const OperationsPartnerDashboard: React.FC = () => {
       {/* Main Zone Order Fulfillment & Rider Reassignment Board */}
       <ZoneOrderFulfillmentBoard />
 
-      {/* Operations Partner Order Routing Hub */}
-      <OrderRoutingManagerHub role="operations_partner" title="অপারেশন পার্টনার আঞ্চলিক রাউটিং মডিউল (Role: Operation Partner)" />
+      {/* Upazila Admin / Operational Officer Order Routing Hub */}
+      <OrderRoutingManagerHub role="upazila_admin" title="উপজেলা এডমিন / অপারেশনাল অফিসার রাউটিং মডিউল" />
 
-      {/* Ward Management Module for Operations Partner */}
+      {/* Ward Management Module for Upazila Admin / Operational Officer */}
       <OperationsPartnerWardManager />
 
-      {/* Market/Bazar Management Module for Operations Partner */}
+      {/* Market/Bazar Management Module for Upazila Admin / Operational Officer */}
       <MarketDatabaseManager
-        userRole="operations_partner"
+        userRole="upazila_admin"
         currentUserId={currentUser?.id}
         currentUserName={currentUser?.fullName}
         assignedArea={assignedArea}

@@ -7,13 +7,18 @@ import React, { useState } from 'react';
 import { useECommerce } from '../../context/ECommerceContext';
 import { useAuth } from '../../context/AuthContext';
 import { ProductCategory } from '../../types';
+import { normalizeUserRole } from '../../lib/rbac';
 import { Plus, Edit3, Trash2, Tag, Check, X, ShieldAlert, Sparkles, FolderPlus } from 'lucide-react';
 
 export const CategoryMasterManager: React.FC = () => {
   const { currentUser } = useAuth();
   const { categories, addCategory, editCategory, deleteCategory } = useECommerce();
 
-  const isAdmin = currentUser.primaryRole === 'admin' || currentUser.primaryRole === 'super_admin';
+  const normalizedRole = normalizeUserRole(currentUser?.primaryRole);
+  const isAdmin =
+    normalizedRole === 'super_admin' ||
+    normalizedRole === 'divisional_admin' ||
+    normalizedRole === 'district_admin';
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<ProductCategory | null>(null);
@@ -126,7 +131,7 @@ export const CategoryMasterManager: React.FC = () => {
                     {cat.name}
                   </span>
                 </div>
-                <span className="px-2.5 py-1 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono text-[10px] font-bold rounded-full">
+                <span className="px-2.5 py-1 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono text-[10px] font-bold rounded-md">
                   {cat.slug}
                 </span>
               </div>

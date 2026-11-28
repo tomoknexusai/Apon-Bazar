@@ -34,7 +34,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useECommerce } from '../../context/ECommerceContext';
 import { useNotifications } from '../../context/NotificationContext';
-import { isImmutableSuperAdmin } from '../../lib/rbac';
+import { isImmutableSuperAdmin, normalizeUserRole } from '../../lib/rbac';
 import {
   Product,
   ProductPaymentOptions,
@@ -64,8 +64,9 @@ export const ProductPricingPaymentManagement: React.FC = () => {
   const isAuthorized = useMemo(() => {
     if (!currentUser) return false;
     return (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
+      (Array.isArray(currentUser.roles) &&
+        currentUser.roles.some((r) => normalizeUserRole(r) === 'super_admin')) ||
       isImmutableSuperAdmin(currentUser)
     );
   }, [currentUser]);
@@ -608,7 +609,7 @@ export const ProductPricingPaymentManagement: React.FC = () => {
               <div>
                 <h1 className="text-xl sm:text-2xl font-black text-neutral-900 dark:text-white flex items-center gap-2">
                   প্রোডাক্ট প্রাইসিং ও পেমেন্ট ব্যবস্থাপনা
-                  <span className="text-xs bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                  <span className="text-xs bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-bold px-2.5 py-0.5 rounded-md flex items-center gap-1 whitespace-nowrap shrink-0">
                     <Shield className="w-3 h-3" /> Super Admin Only
                   </span>
                 </h1>

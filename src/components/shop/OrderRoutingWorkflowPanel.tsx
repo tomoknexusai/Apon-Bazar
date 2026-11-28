@@ -9,6 +9,7 @@ import { useECommerce } from '../../context/ECommerceContext';
 import { useAuth } from '../../context/AuthContext';
 import { InvoiceViewerModal } from '../common/InvoiceViewerModal';
 import { downloadInvoicePDF } from '../../lib/invoicePdfGenerator';
+import { normalizeUserRole, getRoleVisibleName } from '../../lib/rbac';
 import {
   MapPin,
   Building2,
@@ -44,7 +45,7 @@ export const OrderRoutingWorkflowPanel: React.FC<OrderRoutingWorkflowPanelProps>
   const { updateOrderStatus, verifyDeliveryOtp } = useECommerce();
   const { currentUser } = useAuth();
 
-  const activeRole = userRole || currentUser?.primaryRole || 'customer';
+  const activeRole = normalizeUserRole(userRole || currentUser?.primaryRole);
 
   const [otpInput, setOtpInput] = useState('');
   const [otpMsg, setOtpMsg] = useState<{ success: boolean; text: string } | null>(null);
@@ -112,7 +113,7 @@ export const OrderRoutingWorkflowPanel: React.FC<OrderRoutingWorkflowPanelProps>
             <span className="font-mono font-black text-sm text-neutral-900 dark:text-white">
               {order.id}
             </span>
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-300">
+            <span className="px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-300">
               {WORKFLOW_STEPS[currentStepIdx]?.labelBn || order.orderStatus.toUpperCase()}
             </span>
           </div>
@@ -244,12 +245,15 @@ export const OrderRoutingWorkflowPanel: React.FC<OrderRoutingWorkflowPanelProps>
       {showDetails && (
         <div className="p-4 bg-emerald-50/50 dark:bg-emerald-950/30 rounded-2xl border border-emerald-200 dark:border-emerald-900 space-y-3">
           <span className="font-bold text-neutral-900 dark:text-white text-xs block">
-            আপনার রোল ({activeRole.toUpperCase()}) অনুযায়ী অনুমোদিত একশন কন্ট্রোল:
+            আপনার রোল ({getRoleVisibleName(activeRole)}) অনুযায়ী অনুমোদিত একশন কন্ট্রোল:
           </span>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Operation Partner Actions */}
-            {(activeRole === 'operations_partner' || activeRole === 'admin' || activeRole === 'super_admin') && (
+            {/* Upazila Admin / Operational Officer & Admin Actions */}
+            {(activeRole === 'upazila_admin' ||
+              activeRole === 'district_admin' ||
+              activeRole === 'divisional_admin' ||
+              activeRole === 'super_admin') && (
               <>
                 {currentStepIdx === 0 && (
                   <button
@@ -258,7 +262,7 @@ export const OrderRoutingWorkflowPanel: React.FC<OrderRoutingWorkflowPanelProps>
                     className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl shadow text-xs flex items-center gap-1"
                   >
                     <UserCheck className="w-3.5 h-3.5" />
-                    <span>অপারেশন পার্টনার কনফার্ম ও ডিলার নির্দেশ দিন</span>
+                    <span>অপারেশন অফিসার কনফার্ম ও ডিলার নির্দেশ দিন</span>
                   </button>
                 )}
                 {currentStepIdx === 1 && (
@@ -274,8 +278,11 @@ export const OrderRoutingWorkflowPanel: React.FC<OrderRoutingWorkflowPanelProps>
               </>
             )}
 
-            {/* Dealer Actions */}
-            {(activeRole === 'dealer' || activeRole === 'vendor' || activeRole === 'admin' || activeRole === 'super_admin') && (
+            {/* Seller / Dealer Actions */}
+            {(activeRole === 'seller' ||
+              activeRole === 'district_admin' ||
+              activeRole === 'divisional_admin' ||
+              activeRole === 'super_admin') && (
               <>
                 {currentStepIdx === 2 && (
                   <button
@@ -290,8 +297,11 @@ export const OrderRoutingWorkflowPanel: React.FC<OrderRoutingWorkflowPanelProps>
               </>
             )}
 
-            {/* Delivery Man Actions */}
-            {(activeRole === 'delivery_rider' || activeRole === 'admin' || activeRole === 'super_admin') && (
+            {/* Delivery Rider Actions */}
+            {(activeRole === 'delivery_rider' ||
+              activeRole === 'district_admin' ||
+              activeRole === 'divisional_admin' ||
+              activeRole === 'super_admin') && (
               <>
                 {currentStepIdx === 3 && (
                   <button
@@ -327,7 +337,10 @@ export const OrderRoutingWorkflowPanel: React.FC<OrderRoutingWorkflowPanelProps>
             )}
 
             {/* OTP Delivery Confirmation Form for Delivery Rider / Admin */}
-            {(activeRole === 'delivery_rider' || activeRole === 'admin' || activeRole === 'super_admin') && currentStepIdx >= 6 && currentStepIdx < 8 && (
+            {(activeRole === 'delivery_rider' ||
+              activeRole === 'district_admin' ||
+              activeRole === 'divisional_admin' ||
+              activeRole === 'super_admin') && currentStepIdx >= 6 && currentStepIdx < 8 && (
               <form onSubmit={handleOtpVerify} className="flex items-center gap-2 bg-white dark:bg-neutral-900 p-2 rounded-xl border border-neutral-300 dark:border-neutral-700">
                 <KeyRound className="w-4 h-4 text-rose-500" />
                 <input
@@ -348,7 +361,10 @@ export const OrderRoutingWorkflowPanel: React.FC<OrderRoutingWorkflowPanelProps>
             )}
 
             {/* Completion Action */}
-            {(activeRole === 'admin' || activeRole === 'super_admin' || activeRole === 'operations_partner') && currentStepIdx === 7 && (
+            {(activeRole === 'super_admin' ||
+              activeRole === 'divisional_admin' ||
+              activeRole === 'district_admin' ||
+              activeRole === 'upazila_admin') && currentStepIdx === 7 && (
               <button
                 type="button"
                 onClick={() => handleNextStatus('completed')}

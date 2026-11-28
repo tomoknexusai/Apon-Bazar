@@ -11,7 +11,14 @@
  */
 
 import { OperationOffice, OperationOfficeSummary, UserProfile } from '../types';
-import { getAllDeliveryZones, getZoneById, getZoneByUpazila, normalizeGeoText } from './DeliveryZoneService';
+import { normalizeUserRole } from '../lib/rbac';
+import {
+  getZoneById,
+  getZoneByUpazila,
+  canonicalizeZoneId,
+  isSameZone,
+  resolveStrictUserZone
+} from './DeliveryZoneService';
 
 export type { OperationOffice, OperationOfficeSummary };
 
@@ -40,18 +47,18 @@ export const INITIAL_OPERATION_OFFICES: OperationOffice[] = [
     updated_at: '2026-01-01T00:00:00.000Z'
   },
   {
-    operation_office_id: 'off_upz_dhk_mirpur', // Mirpur
-    office_name: 'ঢাকা মিরপুর জোনাল অপারেশন অফিস',
-    zone_id: 'upz_490', // Mirpur / Keraniganj / Dhaka zone
-    zone_name: 'Mirpur Zone',
-    zone_name_bn: 'মিরপুর জোন',
+    operation_office_id: 'off_upz_493', // Dhaka North City Corporation (Mirpur / Uttara / Gulshan)
+    office_name: 'ঢাকা উত্তর (মিরপুর/উত্তরা) জোনাল অপারেশন অফিস',
+    zone_id: 'upz_493',
+    zone_name: 'Dhaka North City Corporation Zone',
+    zone_name_bn: 'ঢাকা উত্তর সিটি কর্পোরেশন জোন',
     division: 'ঢাকা',
     district: 'ঢাকা',
-    upazila: 'মিরপুর',
+    upazila: 'ঢাকা উত্তর সিটি কর্পোরেশন',
     address: 'মিরপুর মডেল থানা সংলগ্ন, ব্লক-সি, মিরপুর-১০, ঢাকা',
     mobile: '01711000002',
-    officer_name: 'তানজিনা রহমান',
-    officer_user_id: 'usr-admin-02',
+    officer_name: 'জোন অপারেশন অফিসার (ঢাকা উত্তর)',
+    officer_user_id: undefined,
     officer_phone: '01711000002',
     latitude: 23.8067,
     longitude: 90.3686,
@@ -60,18 +67,18 @@ export const INITIAL_OPERATION_OFFICES: OperationOffice[] = [
     updated_at: '2026-01-02T00:00:00.000Z'
   },
   {
-    operation_office_id: 'off_upz_raj_boalia', // Boalia, Rajshahi
+    operation_office_id: 'off_upz_495', // Rajshahi City Corporation (Boalia)
     office_name: 'রাজশাহী সাহেব বাজার অপারেশন অফিস',
-    zone_id: 'upz_280', // Boalia
-    zone_name: 'Boalia Zone',
-    zone_name_bn: 'বোয়ালিয়া জোন',
+    zone_id: 'upz_495',
+    zone_name: 'Rajshahi City Corporation Zone',
+    zone_name_bn: 'রাজশাহী সিটি কর্পোরেশন জোন',
     division: 'রাজশাহী',
     district: 'রাজশাহী',
-    upazila: 'বোয়ালিয়া',
+    upazila: 'রাজশাহী সিটি কর্পোরেশন',
     address: 'হাব ভবন ৩য় তলা, সাহেব বাজার জিরো পয়েন্ট, বোয়ালিয়া, রাজশাহী',
     mobile: '01611000005',
-    officer_name: 'ফরিদা পারভীন',
-    officer_user_id: 'usr-partner-05',
+    officer_name: 'জোন অপারেশন অফিসার (রাজশাহী)',
+    officer_user_id: undefined,
     officer_phone: '01611000005',
     latitude: 24.3636,
     longitude: 88.6241,
@@ -80,18 +87,18 @@ export const INITIAL_OPERATION_OFFICES: OperationOffice[] = [
     updated_at: '2026-01-05T00:00:00.000Z'
   },
   {
-    operation_office_id: 'off_upz_ctg_kotwali', // Kotwali, Chittagong
+    operation_office_id: 'off_upz_498', // Chattogram City Corporation (Kotwali)
     office_name: 'চট্টগ্রাম কোতোয়ালী অপারেশন অফিস',
-    zone_id: 'upz_060', // Kotwali
-    zone_name: 'Kotwali Zone',
-    zone_name_bn: 'কোতোয়ালী জোন',
+    zone_id: 'upz_498',
+    zone_name: 'Chattogram City Corporation Zone',
+    zone_name_bn: 'চট্রগ্রাম সিটি কর্পোরেশন জোন',
     division: 'চট্টগ্রাম',
     district: 'চট্টগ্রাম',
-    upazila: 'কোতোয়ালী',
+    upazila: 'চট্রগ্রাম সিটি কর্পোরেশন',
     address: 'আন্দরকিল্লা মোড়, নিউ মার্কেট লেন, কোতোয়ালী, চট্টগ্রাম',
     mobile: '01911000004',
-    officer_name: 'মোঃ জহিরুল ইসলাম',
-    officer_user_id: 'usr-vendor-04',
+    officer_name: 'জোন অপারেশন অফিসার (চট্টগ্রাম)',
+    officer_user_id: undefined,
     officer_phone: '01911000004',
     latitude: 22.3569,
     longitude: 91.7832,
@@ -100,9 +107,9 @@ export const INITIAL_OPERATION_OFFICES: OperationOffice[] = [
     updated_at: '2026-01-08T00:00:00.000Z'
   },
   {
-    operation_office_id: 'off_upz_syl_sadar', // Sylhet Sadar
+    operation_office_id: 'off_upz_281', // Sylhet Sadar
     office_name: 'সিলেট সদর অপারেশন অফিস',
-    zone_id: 'upz_410',
+    zone_id: 'upz_281',
     zone_name: 'Sylhet Sadar Zone',
     zone_name_bn: 'সিলেট সদর জোন',
     division: 'সিলেট',
@@ -120,14 +127,14 @@ export const INITIAL_OPERATION_OFFICES: OperationOffice[] = [
     updated_at: '2026-01-10T00:00:00.000Z'
   },
   {
-    operation_office_id: 'off_upz_khu_sadar', // Khulna Sadar
+    operation_office_id: 'off_upz_494', // Khulna City Corporation (Khulna Sadar)
     office_name: 'খুলনা সদর অপারেশন অফিস',
-    zone_id: 'upz_220',
-    zone_name: 'Khulna Sadar Zone',
-    zone_name_bn: 'খুলনা সদর জোন',
+    zone_id: 'upz_494',
+    zone_name: 'Khulna City Corporation Zone',
+    zone_name_bn: 'খুলনা সিটি কর্পোরেশন জোন',
     division: 'খুলনা',
     district: 'খুলনা',
-    upazila: 'খুলনা সদর',
+    upazila: 'খুলনা সিটি কর্পোরেশন',
     address: 'ডাকবাংলো মোড়, খুলনা সদর',
     mobile: '01712334455',
     officer_name: 'নূরুল ইসলাম',
@@ -142,6 +149,17 @@ export const INITIAL_OPERATION_OFFICES: OperationOffice[] = [
 ];
 
 let cachedOffices: OperationOffice[] | null = null;
+
+function canonicalizeOffice(office: OperationOffice): OperationOffice {
+  const canonId = canonicalizeZoneId(office.zone_id) || getZoneByUpazila(office.upazila, office.district, office.division).zone_id;
+  const zoneObj = getZoneById(canonId);
+  return {
+    ...office,
+    zone_id: canonId,
+    zone_name: zoneObj?.zone_name || office.zone_name,
+    zone_name_bn: zoneObj?.zone_name_bn || office.zone_name_bn
+  };
+}
 
 /**
  * Loads all operation offices from storage or pre-seeds initial ones
@@ -160,8 +178,8 @@ export function getAllOperationOffices(): OperationOffice[] {
     }
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      cachedOffices = parsed;
-      return parsed;
+      cachedOffices = parsed.map(canonicalizeOffice);
+      return cachedOffices;
     }
   } catch (err) {
     console.error('Failed to read operation offices from storage:', err);
@@ -181,51 +199,22 @@ export function getOperationOfficeById(officeId?: string | null): OperationOffic
 }
 
 /**
- * Gets the assigned Operation Office for a specific Delivery Zone
+ * STRICT Zone Lookup: Gets the active Operation Office assigned exclusively to a specific Delivery Zone.
+ * Zero cross-zone district or headquarters fallback.
  */
 export function getOperationOfficeByZoneId(zoneId?: string | null): OperationOffice | undefined {
-  if (!zoneId) return undefined;
+  const canonZoneId = canonicalizeZoneId(zoneId);
+  if (!canonZoneId) return undefined;
   const list = getAllOperationOffices();
-  // 1. Exact zone_id match
-  const matched = list.find((o) => o.zone_id === zoneId && o.status === 'active');
-  if (matched) return matched;
-
-  // 2. Zone record check
-  const zone = getZoneById(zoneId);
-  if (zone) {
-    // Check by Upazila or District
-    const byUpazila = list.find(
-      (o) =>
-        normalizeGeoText(o.upazila) === normalizeGeoText(zone.upazila_name) ||
-        normalizeGeoText(o.zone_name) === normalizeGeoText(zone.zone_name_en)
-    );
-    if (byUpazila) return byUpazila;
-
-    const byDistrict = list.find(
-      (o) => normalizeGeoText(o.district) === normalizeGeoText(zone.district_name)
-    );
-    if (byDistrict) return byDistrict;
-  }
-
-  // Fallback to primary headquarters (Thakurgaon Sadar)
-  return list[0];
+  return list.find((o) => isSameZone(o.zone_id, canonZoneId) && o.status === 'active');
 }
 
 /**
- * Gets a clean OperationOfficeSummary for lightweight storage on orders
+ * Gets a clean OperationOfficeSummary for lightweight storage on orders (returns undefined if no active office in that zone).
  */
-export function getOperationOfficeSummary(zoneId?: string | null): OperationOfficeSummary {
+export function getOperationOfficeSummary(zoneId?: string | null): OperationOfficeSummary | undefined {
   const office = getOperationOfficeByZoneId(zoneId);
-  if (!office) {
-    return {
-      operation_office_id: 'off_default',
-      office_name: 'Apon Bazar কেন্দ্রীয় অপারেশন অফিস',
-      zone_id: zoneId || 'upz_435',
-      address: 'কালীবাড়ী, ঠাকুরগাঁও সদর',
-      mobile: '01312480175',
-      officer_name: 'মির্জা খতিব উদ্দিন'
-    };
-  }
+  if (!office) return undefined;
 
   return {
     operation_office_id: office.operation_office_id,
@@ -249,15 +238,16 @@ export function saveOperationOffice(office: Partial<OperationOffice> & { zone_id
 
   try {
     const list = getAllOperationOffices();
-    const zone = getZoneById(office.zone_id) || getZoneByUpazila(office.upazila, office.district, office.division);
+    const targetZoneId = canonicalizeZoneId(office.zone_id) || office.zone_id;
+    const zone = getZoneById(targetZoneId) || getZoneByUpazila(office.upazila, office.district, office.division);
 
     const now = new Date().toISOString();
-    const officeId = office.operation_office_id || `off_${office.zone_id}_${Date.now()}`;
+    const officeId = office.operation_office_id || `off_${zone.zone_id}_${Date.now()}`;
 
     const newOrUpdated: OperationOffice = {
       operation_office_id: officeId,
       office_name: office.office_name,
-      zone_id: office.zone_id,
+      zone_id: zone.zone_id,
       zone_name: zone?.zone_name || `${office.upazila || ''} Zone`,
       zone_name_bn: zone?.zone_name_bn || `${office.upazila || ''} জোন`,
       division: office.division || zone?.division_name || 'ঢাকা',
@@ -275,7 +265,7 @@ export function saveOperationOffice(office: Partial<OperationOffice> & { zone_id
       updated_at: now
     };
 
-    const existingIdx = list.findIndex((o) => o.operation_office_id === officeId || o.zone_id === office.zone_id);
+    const existingIdx = list.findIndex((o) => o.operation_office_id === officeId || isSameZone(o.zone_id, zone.zone_id));
     let updatedList: OperationOffice[];
 
     if (existingIdx >= 0) {
@@ -337,45 +327,37 @@ export function deleteOperationOffice(officeId: string): boolean {
 }
 
 /**
- * Checks if a given user profile is authorized to manage a specific Zone
- * Super Admin & Admin can manage ALL zones.
- * Operation Officer can ONLY manage their assigned Zone.
+ * Checks if a given user profile is authorized to manage a specific Zone.
+ * STRICT RULE:
+ * - Only Super Admin / Founder has nationwide access across all zones.
+ * - Regional Admin, Operations Partner/Officer, Dealer, and Rider can ONLY manage their exact assigned Zone ID.
  */
 export function isUserAuthorizedForZone(user: UserProfile | null | undefined, zoneId?: string | null): boolean {
   if (!user) return false;
 
-  // Super Admin & Admin have nationwide administrative jurisdiction
-  const isGlobalAdmin =
-    user.primaryRole === 'super_admin' ||
-    user.primaryRole === 'admin' ||
-    (user.roles && (user.roles.includes('super_admin') || user.roles.includes('admin')));
+  const isSuperAdmin =
+    normalizeUserRole(user.primaryRole) === 'super_admin' ||
+    Boolean(user.roles && user.roles.some((r) => normalizeUserRole(r) === 'super_admin'));
 
-  if (isGlobalAdmin) return true;
+  if (isSuperAdmin) return true;
 
-  if (!zoneId) return false;
+  const targetZoneId = canonicalizeZoneId(zoneId);
+  if (!targetZoneId) return false;
 
-  // For Operations Partner / Officer:
-  const isOpOfficer =
-    user.primaryRole === 'operations_partner' ||
-    (user.roles && user.roles.includes('operations_partner'));
-
-  if (!isOpOfficer) return false;
-
-  // 1. Direct Zone match with user's mandatory address Upazila
-  const userAddress = user.mandatoryAddress;
-  if (userAddress) {
-    const userZone = getZoneByUpazila(userAddress.upazila, userAddress.district, userAddress.division);
-    if (userZone && userZone.zone_id === zoneId) return true;
+  // Check user's strict assigned zone
+  const userZone = resolveStrictUserZone(user);
+  if (userZone && isSameZone(userZone.zone_id, targetZoneId)) {
+    return true;
   }
 
-  // 2. Check if user is assigned as officer in any Operation Office for this zone
+  // Also check if user is directly assigned as officer in an active Operation Office for this exact zone
   const offices = getAllOperationOffices();
   const matchedOffice = offices.find(
     (o) =>
-      o.zone_id === zoneId &&
+      isSameZone(o.zone_id, targetZoneId) &&
+      o.status === 'active' &&
       (o.officer_user_id === user.id ||
-        (user.mobileNumber && o.mobile.includes(user.mobileNumber.slice(-8))) ||
-        (userAddress?.upazila && normalizeGeoText(o.upazila) === normalizeGeoText(userAddress.upazila)))
+        (user.permanentMemberId && o.officer_user_id === user.permanentMemberId))
   );
 
   return Boolean(matchedOffice);

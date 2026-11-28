@@ -20,10 +20,12 @@ import {
   SuperAdminDeliveryConfig,
   DeliveryZoneType,
   DeliveryMode,
+  DeliveryPricingCategory,
   CourierWeightSlab,
   LocalHeavyDistanceSlab,
   DealerPoint,
-  CargoWeightTierConfig
+  CargoWeightTierConfig,
+  ZoneAdminRateOverride
 } from '../../types';
 import {
   calculateCourierShippingCharge,
@@ -36,15 +38,19 @@ import {
   DEFAULT_AIR_CARGO_CONFIG,
   DEFAULT_RIDER_INCENTIVE,
   DEFAULT_DEALER_POINTS,
+  DEFAULT_WITHIN_ZONE_POLICY,
+  DEFAULT_OUT_OF_ZONE_POLICY,
+  DEFAULT_SPECIAL_EMERGENCY_CHARGE,
   formatWeightDisplay
 } from '../../lib/deliveryWeightCalculator';
-import { isImmutableSuperAdmin } from '../../lib/rbac';
+import { isImmutableSuperAdmin, normalizeUserRole } from '../../lib/rbac';
 import {
   getAllDeliveryZones,
   getStoredZoneRateConfig,
   saveStoredZoneRateConfig,
   saveZoneOverride,
   getZoneByUpazila,
+  resolveStrictUserZone,
   DeliveryZone,
   ZoneDeliveryRateConfig
 } from '../../services/DeliveryZoneService';
@@ -103,18 +109,32 @@ export const DeliveryChargeManagement: React.FC = () => {
     deleteDealerPoint
   } = useECommerce();
 
-  // Top-level authorization check
-  const isAuthorized = useMemo(() => {
+  // Top-level authorization check (Super Admin + Zone Admin)
+  const isSuperAdmin = useMemo(() => {
     if (!currentUser) return false;
     return (
-      currentUser.role === 'super_admin' ||
-      currentUser.role === 'founder' ||
-      currentUser.primaryRole === 'super_admin' ||
-      currentUser.primaryRole === 'founder' ||
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
       (Array.isArray(currentUser.roles) &&
-        (currentUser.roles.includes('super_admin') || currentUser.roles.includes('founder'))) ||
+        currentUser.roles.some((r) => normalizeUserRole(r) === 'super_admin')) ||
       isImmutableSuperAdmin(currentUser)
     );
+  }, [currentUser]);
+
+  const isZoneAdmin = useMemo(() => {
+    if (!currentUser) return false;
+    const normPrimary = normalizeUserRole(currentUser.primaryRole);
+    const zoneRoles = new Set(['divisional_admin', 'district_admin', 'upazila_admin']);
+    return (
+      zoneRoles.has(normPrimary) ||
+      (Array.isArray(currentUser.roles) &&
+        currentUser.roles.some((r) => zoneRoles.has(normalizeUserRole(r))))
+    );
+  }, [currentUser]);
+
+  const isAuthorized = isSuperAdmin || isZoneAdmin;
+
+  const zoneAdminZone = useMemo(() => {
+    return currentUser ? resolveStrictUserZone(currentUser) : null;
   }, [currentUser]);
 
   // Main navigation tab
@@ -129,10 +149,23 @@ export const DeliveryChargeManagement: React.FC = () => {
   const [allZones, setAllZones] = useState<DeliveryZone[]>(() => getAllDeliveryZones());
   const [editingZonePoint, setEditingZonePoint] = useState<DeliveryZone | null>(null);
   const [zonePointEditForm, setZonePointEditForm] = useState({ pointName: '', pointAddress: '' });
+  const [selectedOverrideZoneId, setSelectedOverrideZoneId] = useState<string>(
+    () => (currentUser ? resolveStrictUserZone(currentUser)?.zone_id : '') || allZones[0]?.zone_id || 'upz_435'
+  );
 
   // Draft config for editing
   const [draftConfig, setDraftConfig] = useState<SuperAdminDeliveryConfig>(() => ({
     ...deliveryConfig,
+    withinZonePolicy: deliveryConfig.withinZonePolicy
+      ? { ...deliveryConfig.withinZonePolicy }
+      : { ...DEFAULT_WITHIN_ZONE_POLICY },
+    outOfZonePolicy: deliveryConfig.outOfZonePolicy
+      ? { ...deliveryConfig.outOfZonePolicy }
+      : { ...DEFAULT_OUT_OF_ZONE_POLICY },
+    specialEmergencyCharge: deliveryConfig.specialEmergencyCharge
+      ? { ...deliveryConfig.specialEmergencyCharge }
+      : { ...DEFAULT_SPECIAL_EMERGENCY_CHARGE },
+    zoneConfigs: deliveryConfig.zoneConfigs ? { ...deliveryConfig.zoneConfigs } : {},
     zones: {
       inside_dhaka: { ...deliveryConfig.zones.inside_dhaka },
       suburban_dhaka: { ...deliveryConfig.zones.suburban_dhaka },
@@ -192,6 +225,7 @@ export const DeliveryChargeManagement: React.FC = () => {
   const [simWeightKg, setSimWeightKg] = useState<number>(0.5);
   const [simDistanceKm, setSimDistanceKm] = useState<number>(1);
   const [simMode, setSimMode] = useState<DeliveryMode | 'auto'>('auto');
+  const [simPricingCategory, setSimPricingCategory] = useState<DeliveryPricingCategory | 'auto'>('auto');
 
   // Selected order for manual override
   const targetOrder = useMemo(() => {
@@ -215,6 +249,16 @@ export const DeliveryChargeManagement: React.FC = () => {
   const handleDiscardDraft = () => {
     setDraftConfig({
       ...deliveryConfig,
+      withinZonePolicy: deliveryConfig.withinZonePolicy
+        ? { ...deliveryConfig.withinZonePolicy }
+        : { ...DEFAULT_WITHIN_ZONE_POLICY },
+      outOfZonePolicy: deliveryConfig.outOfZonePolicy
+        ? { ...deliveryConfig.outOfZonePolicy }
+        : { ...DEFAULT_OUT_OF_ZONE_POLICY },
+      specialEmergencyCharge: deliveryConfig.specialEmergencyCharge
+        ? { ...deliveryConfig.specialEmergencyCharge }
+        : { ...DEFAULT_SPECIAL_EMERGENCY_CHARGE },
+      zoneConfigs: deliveryConfig.zoneConfigs ? { ...deliveryConfig.zoneConfigs } : {},
       zones: {
         inside_dhaka: { ...deliveryConfig.zones.inside_dhaka },
         suburban_dhaka: { ...deliveryConfig.zones.suburban_dhaka },
@@ -253,7 +297,10 @@ export const DeliveryChargeManagement: React.FC = () => {
     setIsSavingRates(true);
     try {
       await new Promise((resolve) => setTimeout(resolve, 350));
-      const res = updateDeliveryConfig(draftConfig, 'সুপার অ্যাডমিন রেট আপডেট করেছেন');
+      const res = updateDeliveryConfig(
+        draftConfig,
+        isSuperAdmin ? 'সুপার অ্যাডমিন রেট আপডেট করেছেন' : 'জোন অ্যাডমিন রেট আপডেট করেছেন'
+      );
       if (res.success) {
         setSuccessMsg('ডেলিভারি ম্যানেজমেন্ট সিস্টেমের সমস্ত রেট সফলভাবে সংরক্ষিত হয়েছে!');
         setTimeout(() => setSuccessMsg(null), 4000);
@@ -265,13 +312,19 @@ export const DeliveryChargeManagement: React.FC = () => {
     }
   };
 
-  // Handle Reset to Default
+  // Handle Reset to Default (Super Admin only)
   const handleResetDefaults = () => {
-    if (window.confirm('আপনি কি সমস্ত ডেলিভারি রেট সিস্টেম ডিফল্টে ফিরিয়ে আনতে চান?')) {
-      resetDeliveryConfigToDefault();
+    if (!isSuperAdmin) {
+      setValidationErrors(['শুধুমাত্র সুপার অ্যাডমিন ডিফল্ট রেটে রিসেট করতে পারেন।']);
+      return;
+    }
+    const res = resetDeliveryConfigToDefault();
+    if (res.success) {
       setDraftConfig({ ...DEFAULT_SUPER_ADMIN_DELIVERY_CONFIG });
       setSuccessMsg('ডিফল্ট ডেলিভারি কনফিগারেশনে সফলভাবে রিস্টোর করা হয়েছে।');
       setTimeout(() => setSuccessMsg(null), 4000);
+    } else {
+      setValidationErrors([res.message]);
     }
   };
 
@@ -280,7 +333,7 @@ export const DeliveryChargeManagement: React.FC = () => {
     e.preventDefault();
     const tradeLicenseBusinessName = (dealerFormData.tradeLicenseBusinessName || dealerFormData.name).trim();
     if (!tradeLicenseBusinessName || !dealerFormData.address) {
-      alert('অনুগ্রহ করে ট্রেড লাইসেন্স ব্যবসার নাম এবং ঠিকানা পূরণ করুন');
+      setValidationErrors(['অনুগ্রহ করে ট্রেড লাইসেন্স ব্যবসার নাম এবং ঠিকানা পূরণ করুন']);
       return;
     }
 
@@ -368,7 +421,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       setZoneSavedMsg('জোন ডেলিভারি রেট সফলভাবে সংরক্ষিত ও আপডেট হয়েছে!');
       setTimeout(() => setZoneSavedMsg(null), 4000);
     } else {
-      alert(res.message);
+      setValidationErrors([res.message]);
     }
   };
 
@@ -450,9 +503,43 @@ export const DeliveryChargeManagement: React.FC = () => {
       simDistanceKm,
       draftConfig,
       prefMode,
-      selectedDealer
+      selectedDealer,
+      undefined,
+      simPricingCategory === 'auto' ? undefined : simPricingCategory
     );
-  }, [simDealerId, simZone, simIsPaurashava, simWeightKg, simDistanceKm, simMode, draftConfig]);
+  }, [simDealerId, simZone, simIsPaurashava, simWeightKg, simDistanceKm, simMode, simPricingCategory, draftConfig]);
+
+  const activeOverrideZoneId = isSuperAdmin
+    ? selectedOverrideZoneId
+    : zoneAdminZone?.zone_id || selectedOverrideZoneId;
+
+  const activeZoneOverride: ZoneAdminRateOverride = useMemo(() => {
+    const existing = draftConfig.zoneConfigs?.[activeOverrideZoneId];
+    const zoneMeta = allZones.find((z) => z.zone_id === activeOverrideZoneId);
+    return {
+      zoneId: activeOverrideZoneId,
+      zoneName: existing?.zoneName || zoneMeta?.zone_name_bn || activeOverrideZoneId,
+      withinZoneEnabled: existing?.withinZoneEnabled ?? true,
+      outOfZoneEnabled: existing?.outOfZoneEnabled ?? true,
+      withinZoneBaseRate: existing?.withinZoneBaseRate,
+      outOfZoneBaseRate: existing?.outOfZoneBaseRate,
+      specialChargeEnabled: existing?.specialChargeEnabled ?? false,
+      specialChargeAmount: existing?.specialChargeAmount ?? 0
+    };
+  }, [draftConfig.zoneConfigs, activeOverrideZoneId, allZones]);
+
+  const updateActiveZoneOverride = (patch: Partial<ZoneAdminRateOverride>) => {
+    setDraftConfig((prev) => {
+      const currentMap = { ...(prev.zoneConfigs || {}) };
+      const curr = currentMap[activeOverrideZoneId] || activeZoneOverride;
+      currentMap[activeOverrideZoneId] = {
+        ...curr,
+        ...patch,
+        zoneId: activeOverrideZoneId
+      };
+      return { ...prev, zoneConfigs: currentMap };
+    });
+  };
 
   if (!isAuthorized) {
     return (
@@ -460,7 +547,7 @@ export const DeliveryChargeManagement: React.FC = () => {
         <ShieldAlert className="w-16 h-16 text-rose-600 mx-auto mb-4" />
         <h2 className="text-xl font-bold text-rose-900 mb-2">অননুমোদিত এক্সেস (Unauthorized)</h2>
         <p className="text-sm text-rose-700 mb-4">
-          শুধুমাত্র অনুমোদিত সুপার অ্যাডমিন ও ফাউন্ডার ডেলিভারি রেট ও পলিসি কনফিগারেশন পরিবর্তন করতে পারেন।
+          শুধুমাত্র অনুমোদিত সুপার অ্যাডমিন, ফাউন্ডার ও জোন অ্যাডমিন ডেলিভারি রেট ও পলিসি কনফিগারেশন পরিবর্তন করতে পারেন।
         </p>
       </div>
     );
@@ -475,10 +562,10 @@ export const DeliveryChargeManagement: React.FC = () => {
             <Truck className="w-6 h-6" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl font-bold text-slate-900">ডেলিভারি ম্যানেজমেন্ট সিস্টেম</h1>
-              <span className="px-2.5 py-0.5 text-xs font-semibold bg-emerald-100 text-emerald-800 rounded-full">
-                v{draftConfig.version || 2} Active
+              <span className="text-xs font-mono tabular-nums text-emerald-700 font-semibold">
+                · v{draftConfig.version || 2} Active{!isSuperAdmin && zoneAdminZone ? ` · ${zoneAdminZone.zone_name_bn}` : ''}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -489,21 +576,23 @@ export const DeliveryChargeManagement: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           {isDirty && (
-            <span className="px-2.5 py-1 text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300 rounded-lg animate-pulse">
+            <span className="px-2.5 py-1 text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300 rounded-lg">
               অসংরক্ষিত ড্রাফট রয়েছে
             </span>
           )}
-          <button
-            type="button"
-            id="btn-reset-defaults"
-            onClick={handleResetDefaults}
-            disabled={isSavingRates}
-            className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg flex items-center gap-1.5 transition cursor-pointer"
-            title="ফ্যাক্টরি ডিফল্ট রেটে ফিরিয়ে নিন"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            ডিফল্ট রেট
-          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              id="btn-reset-defaults"
+              onClick={handleResetDefaults}
+              disabled={isSavingRates}
+              className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+              title="ফ্যাক্টরি ডিফল্ট রেটে ফিরিয়ে নিন"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              ডিফল্ট রেট
+            </button>
+          )}
           <button
             type="button"
             id="btn-discard-draft-rates"
@@ -928,6 +1017,388 @@ export const DeliveryChargeManagement: React.FC = () => {
             </div>
           </div>
 
+          {/* Section 2B: Independent Within-Zone, Out-of-Zone & Special/Emergency Policies + Zone Admin Overrides */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-emerald-600" />
+                  <span>স্বাধীন ক্যাটাগরি পলিসি: Within-Zone, Out-of-Zone ও বিশেষ জরুরি চার্জ</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ক্যাটাগরি চালু/বন্ধ করুন, বেস চার্জ বা জরুরি সারচার্জ নির্ধারণ করুন এবং নির্দিষ্ট জোনের জন্য ওভাররাইড সেট করুন (আগের অর্ডারের চার্জ অপরিবর্তিত থাকবে)।
+                </p>
+              </div>
+              <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                v{draftConfig.version || 2}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              {/* Policy 1: Within Zone */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900">১. Within-Zone নীতি</span>
+                  <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-700">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.withinZonePolicy?.enabled ?? true}
+                      onChange={(e) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          withinZonePolicy: {
+                            ...(prev.withinZonePolicy || DEFAULT_WITHIN_ZONE_POLICY),
+                            enabled: e.target.checked
+                          }
+                        }))
+                      }
+                      className="rounded text-emerald-600"
+                    />
+                    সক্রিয়
+                  </label>
+                </div>
+
+                <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.withinZonePolicy?.localRegularEnabled ?? true}
+                    onChange={(e) =>
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        withinZonePolicy: {
+                          ...(prev.withinZonePolicy || DEFAULT_WITHIN_ZONE_POLICY),
+                          localRegularEnabled: e.target.checked
+                        }
+                      }))
+                    }
+                    className="rounded text-emerald-600"
+                  />
+                  লোকাল রেগুলার ডেলিভারি (০–১০ কেজি)
+                </label>
+
+                <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.withinZonePolicy?.localHeavyEnabled ?? true}
+                    onChange={(e) =>
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        withinZonePolicy: {
+                          ...(prev.withinZonePolicy || DEFAULT_WITHIN_ZONE_POLICY),
+                          localHeavyEnabled: e.target.checked
+                        }
+                      }))
+                    }
+                    className="rounded text-emerald-600"
+                  />
+                  লোকাল হেভি ফিক্সড স্ল্যাব (১০–৫০ কেজি)
+                </label>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 block">
+                    Within-Zone বেস চার্জ (ঐচ্ছিক, ৳):
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="ডিফল্ট স্ল্যাব অনুযায়ী"
+                    value={draftConfig.withinZonePolicy?.baseCharge ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        withinZonePolicy: {
+                          ...(prev.withinZonePolicy || DEFAULT_WITHIN_ZONE_POLICY),
+                          baseCharge: raw === '' ? undefined : Math.max(0, Number(raw) || 0)
+                        }
+                      }));
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Policy 2: Out of Zone */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900">২. Out-of-Zone নীতি</span>
+                  <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-indigo-700">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.outOfZonePolicy?.enabled ?? true}
+                      onChange={(e) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          outOfZonePolicy: {
+                            ...(prev.outOfZonePolicy || DEFAULT_OUT_OF_ZONE_POLICY),
+                            enabled: e.target.checked
+                          }
+                        }))
+                      }
+                      className="rounded text-indigo-600"
+                    />
+                    সক্রিয়
+                  </label>
+                </div>
+
+                <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.outOfZonePolicy?.courierEnabled ?? true}
+                    onChange={(e) =>
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        outOfZonePolicy: {
+                          ...(prev.outOfZonePolicy || DEFAULT_OUT_OF_ZONE_POLICY),
+                          courierEnabled: e.target.checked
+                        }
+                      }))
+                    }
+                    className="rounded text-indigo-600"
+                  />
+                  আউট-অব-জোন কুরিয়ার (০–১০ কেজি)
+                </label>
+
+                <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.outOfZonePolicy?.roadCargoEnabled ?? true}
+                    onChange={(e) =>
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        outOfZonePolicy: {
+                          ...(prev.outOfZonePolicy || DEFAULT_OUT_OF_ZONE_POLICY),
+                          roadCargoEnabled: e.target.checked
+                        }
+                      }))
+                    }
+                    className="rounded text-indigo-600"
+                  />
+                  রোড কার্গো / কাভার্ড ভ্যান (১০–৫০ কেজি)
+                </label>
+
+                <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.outOfZonePolicy?.customQuoteEnabled ?? true}
+                    onChange={(e) =>
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        outOfZonePolicy: {
+                          ...(prev.outOfZonePolicy || DEFAULT_OUT_OF_ZONE_POLICY),
+                          customQuoteEnabled: e.target.checked
+                        }
+                      }))
+                    }
+                    className="rounded text-indigo-600"
+                  />
+                  কাস্টম ফ্রেইট কোটেশন (রোড কার্গো অফ থাকলে)
+                </label>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 block">
+                    Out-of-Zone বেস ফ্লোর (ঐচ্ছিক, ৳):
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="কুরিয়ার স্ল্যাব অনুযায়ী"
+                    value={draftConfig.outOfZonePolicy?.baseCharge ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        outOfZonePolicy: {
+                          ...(prev.outOfZonePolicy || DEFAULT_OUT_OF_ZONE_POLICY),
+                          baseCharge: raw === '' ? undefined : Math.max(0, Number(raw) || 0)
+                        }
+                      }));
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Policy 3: Special / Emergency Charge */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900">৩. বিশেষ / জরুরি চার্জ</span>
+                  <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-amber-700">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.specialEmergencyCharge?.enabled ?? false}
+                      onChange={(e) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          specialEmergencyCharge: {
+                            ...(prev.specialEmergencyCharge || DEFAULT_SPECIAL_EMERGENCY_CHARGE),
+                            enabled: e.target.checked
+                          }
+                        }))
+                      }
+                      className="rounded text-amber-600"
+                    />
+                    সক্রিয়
+                  </label>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 block">
+                    জরুরি সারচার্জ পরিমাণ (৳):
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={draftConfig.specialEmergencyCharge?.amount ?? 0}
+                    onChange={(e) =>
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        specialEmergencyCharge: {
+                          ...(prev.specialEmergencyCharge || DEFAULT_SPECIAL_EMERGENCY_CHARGE),
+                          amount: Math.max(0, Number(e.target.value) || 0)
+                        }
+                      }))
+                    }
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums font-bold text-slate-900"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 block">
+                    লেবেল (বাংলা):
+                  </label>
+                  <input
+                    type="text"
+                    value={draftConfig.specialEmergencyCharge?.labelBn || 'জরুরি / বিশেষ ডেলিভারি চার্জ'}
+                    onChange={(e) =>
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        specialEmergencyCharge: {
+                          ...(prev.specialEmergencyCharge || DEFAULT_SPECIAL_EMERGENCY_CHARGE),
+                          labelBn: e.target.value
+                        }
+                      }))
+                    }
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Per-Zone Override Editor */}
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                <div>
+                  <h4 className="font-bold text-slate-900">
+                    জোন-ভিত্তিক রেট ওভাররাইড (Per-Zone Admin Override)
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {isSuperAdmin
+                      ? 'যেকোনো জোন নির্বাচন করে পৃথক Within-Zone / Out-of-Zone রেট এবং বিশেষ চার্জ কনফিগার করুন।'
+                      : `আপনার নির্ধারিত জোন (${zoneAdminZone?.zone_name_bn || activeOverrideZoneId}) এর জন্য স্থানীয় রেট ওভাররাইড সেট করুন।`}
+                  </p>
+                </div>
+
+                {isSuperAdmin ? (
+                  <select
+                    value={activeOverrideZoneId}
+                    onChange={(e) => setSelectedOverrideZoneId(e.target.value)}
+                    className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold text-slate-800 max-w-xs"
+                  >
+                    {allZones.map((z) => (
+                      <option key={z.zone_id} value={z.zone_id}>
+                        {z.zone_name_bn} ({z.district_name})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="text-xs font-mono font-bold text-emerald-700">
+                    {zoneAdminZone?.zone_name_bn || activeOverrideZoneId}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                <label className="flex items-center gap-2 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={activeZoneOverride.withinZoneEnabled}
+                    onChange={(e) => updateActiveZoneOverride({ withinZoneEnabled: e.target.checked })}
+                    className="rounded text-emerald-600"
+                  />
+                  Within-Zone চালু
+                </label>
+
+                <label className="flex items-center gap-2 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={activeZoneOverride.outOfZoneEnabled}
+                    onChange={(e) => updateActiveZoneOverride({ outOfZoneEnabled: e.target.checked })}
+                    className="rounded text-indigo-600"
+                  />
+                  Out-of-Zone চালু
+                </label>
+
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    জোন Within-Zone বেস (৳)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="গ্লোবাল"
+                    value={activeZoneOverride.withinZoneBaseRate ?? ''}
+                    onChange={(e) =>
+                      updateActiveZoneOverride({
+                        withinZoneBaseRate: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0)
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    জোন Out-of-Zone বেস (৳)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="গ্লোবাল"
+                    value={activeZoneOverride.outOfZoneBaseRate ?? ''}
+                    onChange={(e) =>
+                      updateActiveZoneOverride({
+                        outOfZoneBaseRate: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0)
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(activeZoneOverride.specialChargeEnabled)}
+                      onChange={(e) => updateActiveZoneOverride({ specialChargeEnabled: e.target.checked })}
+                      className="rounded text-amber-600"
+                    />
+                    জোন বিশেষ চার্জ (৳)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={activeZoneOverride.specialChargeAmount ?? 0}
+                    onChange={(e) =>
+                      updateActiveZoneOverride({ specialChargeAmount: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Section 3: National Upazila Zones Directory (504 Zones) */}
           <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -1033,7 +1504,7 @@ export const DeliveryChargeManagement: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleToggleZoneStatus(zone.zone_id, zone.status)}
-                          className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] transition cursor-pointer ${
+                          className={`px-2.5 py-1 rounded-md font-bold text-[10px] transition cursor-pointer whitespace-nowrap ${
                             zone.status === 'active'
                               ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
                               : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
@@ -1636,8 +2107,8 @@ export const DeliveryChargeManagement: React.FC = () => {
                     <p className="text-xs text-slate-500 mt-0.5">{point.address}</p>
                   </div>
                   <span
-                    className={`px-2 py-0.5 text-[10px] font-bold rounded-full ${
-                      point.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
+                    className={`text-[11px] font-bold whitespace-nowrap ${
+                      point.isActive ? 'text-emerald-700' : 'text-slate-500'
                     }`}
                   >
                     {point.isActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'}
@@ -2222,6 +2693,19 @@ export const DeliveryChargeManagement: React.FC = () => {
               </div>
 
               <div>
+                <label className="font-semibold text-slate-700 block mb-1">ডেলিভারি ক্যাটাগরি (Category):</label>
+                <select
+                  value={simPricingCategory}
+                  onChange={(e) => setSimPricingCategory(e.target.value as any)}
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded text-slate-800 font-medium"
+                >
+                  <option value="auto">অটোমেটিক (Zone ID অনুযায়ী)</option>
+                  <option value="WITHIN_ZONE">একই জোন (Within-Zone)</option>
+                  <option value="OUT_OF_ZONE">আউট অব জোন (Out-of-Zone)</option>
+                </select>
+              </div>
+
+              <div>
                 <label className="font-semibold text-slate-700 block mb-1">ডেলিভারি মোড:</label>
                 <select
                   value={simMode}
@@ -2253,22 +2737,24 @@ export const DeliveryChargeManagement: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">সিমুলেশন ক্যালকুলেশন ফলাফল</h3>
-                <p className="text-xs text-slate-500">প্রস্তাবিত নিয়ম ও স্ল্যাব অনুযায়ী লাইভ গণনা</p>
+                <p className="text-xs text-slate-500">
+                  {simResult.deliveryCategory === 'WITHIN_ZONE' ? 'Within-Zone' : 'Out-of-Zone'} · {simResult.deliveryModeLabel}
+                </p>
               </div>
-              <span className="px-2.5 py-1 text-xs font-bold bg-emerald-100 text-emerald-800 rounded-full">
-                {simResult.deliveryModeLabel}
+              <span className="text-xs font-bold text-emerald-700 whitespace-nowrap">
+                {simResult.deliveryCategory === 'WITHIN_ZONE' ? 'Within-Zone' : 'Out-of-Zone'}
               </span>
             </div>
 
             <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <span className="text-xs text-emerald-700 font-semibold block">চূড়ান্ত ডেলিভারি চার্জ (Final Delivery Charge)</span>
-                <div className="text-3xl font-black text-emerald-900 mt-1">৳{simResult.totalDeliveryCharge}</div>
+                <div className="text-3xl font-black text-emerald-900 mt-1 font-mono tabular-nums">৳{simResult.totalDeliveryCharge}</div>
                 <div className="text-xs text-emerald-800 font-medium mt-1">
                   প্রযুক্ত নিয়ম: <strong>{simResult.appliedRule}</strong>
                 </div>
               </div>
-              <div className="text-right text-xs text-emerald-800 space-y-0.5">
+              <div className="text-right text-xs text-emerald-800 space-y-0.5 tabular-nums">
                 <div>ওজন: <strong>{formatWeightDisplay(simResult.totalWeightGrams)}</strong></div>
                 <div>কার্যকর দূরত্ব: <strong>{simResult.effectiveDistanceKm} কিমি</strong></div>
                 <div>ডিলার হাব: <strong>{simResult.dealerPoint.name}</strong></div>
@@ -2281,27 +2767,27 @@ export const DeliveryChargeManagement: React.FC = () => {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
                   <span className="text-slate-500 block text-[11px]">বেস স্ল্যাব চার্জ</span>
-                  <span className="font-bold text-slate-900 text-sm">৳{simResult.baseCharge}</span>
+                  <span className="font-bold text-slate-900 text-sm font-mono tabular-nums">৳{simResult.baseCharge}</span>
                   <div className="text-[10px] text-slate-400 mt-0.5">{simResult.weightSlabLabel}</div>
                 </div>
 
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
                   <span className="text-slate-500 block text-[11px]">দূরত্ব চার্জ</span>
-                  <span className="font-bold text-slate-900 text-sm">৳{simResult.distanceCharge}</span>
+                  <span className="font-bold text-slate-900 text-sm font-mono tabular-nums">৳{simResult.distanceCharge}</span>
                   <div className="text-[10px] text-slate-400 mt-0.5">{simResult.effectiveDistanceKm} কিমি</div>
                 </div>
 
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-                  <span className="text-slate-500 block text-[11px]">পৌরসভা সারচার্জ</span>
-                  <span className="font-bold text-slate-900 text-sm">৳{simResult.paurashavaSurcharge}</span>
+                  <span className="text-slate-500 block text-[11px]">পৌরসভা ও জরুরি</span>
+                  <span className="font-bold text-slate-900 text-sm font-mono tabular-nums">৳{simResult.paurashavaSurcharge + simResult.specialCharge}</span>
                   <div className="text-[10px] text-slate-400 mt-0.5">
-                    {simIsPaurashava ? 'পৌরসভা (৳০)' : 'পৌরসভার বাইরে'}
+                    {simResult.specialCharge > 0 ? `জরুরি +৳${simResult.specialCharge}` : (simIsPaurashava ? 'পৌরসভা (৳০)' : 'পৌরসভার বাইরে')}
                   </div>
                 </div>
 
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
                   <span className="text-slate-500 block text-[11px]">ওজন ও হ্যান্ডলিং ফি</span>
-                  <span className="font-bold text-slate-900 text-sm">৳{simResult.weightSurcharge + simResult.handlingCharge}</span>
+                  <span className="font-bold text-slate-900 text-sm font-mono tabular-nums">৳{simResult.weightSurcharge + simResult.handlingCharge}</span>
                   <div className="text-[10px] text-slate-400 mt-0.5">স্পেশাল হ্যান্ডলিং</div>
                 </div>
               </div>
@@ -2355,8 +2841,7 @@ export const DeliveryChargeManagement: React.FC = () => {
       {/* Sticky Bottom Action Bar for Delivery Charge Management */}
       <div className="sticky bottom-4 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-xl rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className={`w-3 h-3 rounded-full ${isDirty ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
-          <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+          <span className={`text-xs font-bold ${isDirty ? 'text-amber-700 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300'}`}>
             {isDirty
               ? 'সতর্কতা: আপনার করা পরিবর্তনগুলো এখনও ডাটাবেজে সংরক্ষণ করা হয়নি'
               : 'সকল ডেলিভারি রেট, স্ল্যাব ও কনফিগারেশন সক্রিয় ও সংরক্ষিত'}
@@ -2364,17 +2849,19 @@ export const DeliveryChargeManagement: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
-          <button
-            type="button"
-            id="btn-sticky-reset-defaults"
-            onClick={handleResetDefaults}
-            disabled={isSavingRates}
-            className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-xl transition cursor-pointer"
-            title="সিস্টেম ডিফল্টে ফিরিয়ে নিন"
-          >
-            <RotateCcw className="w-3.5 h-3.5 inline mr-1" />
-            ডিফল্ট রেট
-          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              id="btn-sticky-reset-defaults"
+              onClick={handleResetDefaults}
+              disabled={isSavingRates}
+              className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-xl transition cursor-pointer whitespace-nowrap shrink-0"
+              title="সিস্টেম ডিফল্টে ফিরিয়ে নিন"
+            >
+              <RotateCcw className="w-3.5 h-3.5 inline mr-1" />
+              ডিফল্ট রেট
+            </button>
+          )}
           <button
             type="button"
             id="btn-sticky-discard-delivery-draft"

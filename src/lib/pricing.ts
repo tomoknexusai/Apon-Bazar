@@ -987,6 +987,97 @@ export const calculatePaymentCharge = (
   return { rate: 0, percentText: '0%', charge: 0 };
 };
 
+export interface CheckoutOrderTotalsResult {
+  mrpTotal: number;
+  sellingPriceTotal: number;
+  totalDiscount: number;
+  totalPv: number;
+  totalVatTax: number;
+  taxAddedToTotal: number;
+  hasExcludedVat: boolean;
+  shippingCharge: number;
+  checkoutSubtotal: number;
+  paymentChargeRate: number;
+  paymentChargePercentText: string;
+  paymentCharge: number;
+  couponDiscount: number;
+  grandTotal: number;
+}
+
+/**
+ * Single authoritative checkout totals calculator used across CheckoutModal, ECommerceContext.placeOrder,
+ * and invoice/payment verification to guarantee 1:1 parity across COD, bKash, Nagad, Rocket, Bank, and Wallet.
+ */
+export const calculateCheckoutOrderTotals = (params: {
+  items: Array<{
+    product?: Partial<Product> | null;
+    selectedVariant?: ProductVariant;
+    quantity: number;
+  }>;
+  shippingCharge: number;
+  paymentMethod: string;
+  couponDiscount?: number;
+  customPaymentCharges?: PaymentChargesConfig;
+  customDiscountSettings?: CatalogDiscountSettings;
+}): CheckoutOrderTotalsResult => {
+  let mrpTotal = 0;
+  let sellingPriceTotal = 0;
+  let totalPv = 0;
+  let totalVatTax = 0;
+  let hasExcludedVat = false;
+
+  for (const item of params.items) {
+    if (!item.product) continue;
+    const calc = calculateProductPricing(
+      item.product,
+      item.quantity,
+      item.selectedVariant,
+      params.customDiscountSettings
+    );
+    mrpTotal += calc.totalMrp;
+    sellingPriceTotal += calc.totalSellingPrice;
+    totalPv += calc.totalPv;
+    totalVatTax += calc.totalVatTax;
+    if (calc.taxMode === 'excluded') {
+      hasExcludedVat = true;
+    }
+  }
+
+  const r2 = (n: number) => Number((Math.round((n + Number.EPSILON) * 100) / 100).toFixed(2));
+  mrpTotal = r2(mrpTotal);
+  sellingPriceTotal = r2(sellingPriceTotal);
+  totalPv = r2(totalPv);
+  totalVatTax = r2(totalVatTax);
+  const totalDiscount = r2(Math.max(0, mrpTotal - sellingPriceTotal));
+  const taxAddedToTotal = hasExcludedVat ? totalVatTax : 0;
+  const safeShipping = r2(Math.max(0, Number(params.shippingCharge) || 0));
+  const checkoutSubtotal = r2(sellingPriceTotal + safeShipping + taxAddedToTotal);
+  const paymentChargeResult = calculatePaymentCharge(
+    checkoutSubtotal,
+    params.paymentMethod,
+    params.customPaymentCharges
+  );
+  const safeCoupon = r2(Math.max(0, Number(params.couponDiscount) || 0));
+  const grandTotal = r2(Math.max(0, checkoutSubtotal + paymentChargeResult.charge - safeCoupon));
+
+  return {
+    mrpTotal,
+    sellingPriceTotal,
+    totalDiscount,
+    totalPv,
+    totalVatTax,
+    taxAddedToTotal,
+    hasExcludedVat,
+    shippingCharge: safeShipping,
+    checkoutSubtotal,
+    paymentChargeRate: paymentChargeResult.rate,
+    paymentChargePercentText: paymentChargeResult.percentText,
+    paymentCharge: paymentChargeResult.charge,
+    couponDiscount: safeCoupon,
+    grandTotal
+  };
+};
+
 /**
  * Returns the effective payment options configured for a product
  */

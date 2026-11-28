@@ -8,6 +8,7 @@ import { useECommerce } from '../../context/ECommerceContext';
 import { useAuth } from '../../context/AuthContext';
 import { Brand, BrandType } from '../../types';
 import { normalizeBrandName } from '../../lib/ecommerce-data';
+import { normalizeUserRole } from '../../lib/rbac';
 import {
   Award,
   Plus,
@@ -39,7 +40,11 @@ export const BrandMasterManager: React.FC = () => {
     rejectBrandRequest
   } = useECommerce();
 
-  const isAdmin = currentUser.primaryRole === 'admin' || currentUser.primaryRole === 'super_admin';
+  const normalizedRole = normalizeUserRole(currentUser?.primaryRole);
+  const isAdmin =
+    normalizedRole === 'super_admin' ||
+    normalizedRole === 'divisional_admin' ||
+    normalizedRole === 'district_admin';
 
   // Sub-tabs: 'master_list' | 'requests'
   const [activeTab, setActiveTab] = useState<'master_list' | 'requests'>('master_list');
@@ -130,7 +135,7 @@ export const BrandMasterManager: React.FC = () => {
         name: name.trim(),
         brandType,
         countryOfOrigin: countryOfOrigin.trim() || 'Bangladesh',
-        logoUrl: logoUrl.trim() || 'https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=150',
+        logoUrl: logoUrl.trim() || undefined,
         description: description.trim() || `${name.trim()} - খাঁটি প্রিমিয়াম ব্র্যান্ড`,
         status: 'active',
         categoryId: modalCategoryId,
@@ -242,7 +247,7 @@ export const BrandMasterManager: React.FC = () => {
             <Clock className="w-4 h-4" />
             <span>ব্র্যান্ড অনুমোদনের আবেদন ({pendingRequests.length})</span>
             {pendingRequests.length > 0 && (
-              <span className="bg-red-500 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full ml-1">
+              <span className="bg-red-500 text-white text-[10px] font-black px-1.5 py-0.5 rounded-md tabular-nums ml-1">
                 {pendingRequests.length}
               </span>
             )}
@@ -310,14 +315,18 @@ export const BrandMasterManager: React.FC = () => {
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="w-12 h-12 rounded-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 shrink-0 bg-neutral-100 flex items-center justify-center p-1">
-                        <img
-                          src={brand.logoUrl || 'https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=150'}
-                          alt={brand.name}
-                          className="w-full h-full object-cover rounded-xl"
-                        />
+                      <div className="w-12 h-12 rounded-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 shrink-0 bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center p-1">
+                        {brand.logoUrl ? (
+                          <img
+                            src={brand.logoUrl}
+                            alt={brand.name}
+                            className="w-full h-full object-cover rounded-xl"
+                          />
+                        ) : (
+                          <Building2 className="w-6 h-6 text-amber-600/70" />
+                        )}
                       </div>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
                         brand.brandType === 'National/Established Brand'
                           ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300/40'
                           : brand.brandType === 'Local Brand'
@@ -411,7 +420,7 @@ export const BrandMasterManager: React.FC = () => {
                         <span className="font-black text-neutral-900 dark:text-white text-base">
                           {req.brandName}
                         </span>
-                        <span className="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-amber-300/40">
+                        <span className="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold px-2 py-0.5 rounded-md border border-amber-300/40">
                           {req.brandType}
                         </span>
                       </div>
@@ -530,7 +539,7 @@ export const BrandMasterManager: React.FC = () => {
                   type="url"
                   value={logoUrl}
                   onChange={(e) => setLogoUrl(e.target.value)}
-                  placeholder="https://images.unsplash.com/..."
+                  placeholder="https://example.com/brand-logo.png"
                   className="w-full bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl p-2.5 font-medium"
                 />
               </div>

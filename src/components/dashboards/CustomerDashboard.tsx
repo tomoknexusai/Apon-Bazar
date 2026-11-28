@@ -54,7 +54,7 @@ import { motion, AnimatePresence } from 'motion/react';
 
 export const CustomerDashboard: React.FC = () => {
   const { currentUser } = useAuth();
-  const { orders } = useECommerce();
+  const { orders, respondToAdditionalDeliveryCharge } = useECommerce();
   const { isNetworkActive, tokenSummary, ownCompanyMemberId } = useNetworkMarketing();
   const { language, t } = useLanguage();
 
@@ -77,6 +77,7 @@ export const CustomerDashboard: React.FC = () => {
   const [selectedOrderForInvoice, setSelectedOrderForInvoice] = useState<typeof orders[0] | null>(null);
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [isRegisterCustomerOpen, setIsRegisterCustomerOpen] = useState(false);
+  const [consentFeedback, setConsentFeedback] = useState<{ orderId: string; success: boolean; message: string } | null>(null);
 
   const openOrderDetails = (orderId: string) => {
     setSelectedOrderIdForModal(orderId);
@@ -149,12 +150,12 @@ export const CustomerDashboard: React.FC = () => {
               <Sparkles className="w-5 h-5" />
             </div>
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-black text-sm text-neutral-900 dark:text-white">
                   নেটওয়ার্ক মার্কেটিং অ্যাকাউন্ট অ্যাক্টিভেট করুন
                 </h3>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
-                  Affiliate Earning Opportunity
+                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  · Affiliate Earning Opportunity
                 </span>
               </div>
               <p className="text-xs text-neutral-600 dark:text-neutral-300 max-w-2xl">
@@ -300,7 +301,7 @@ export const CustomerDashboard: React.FC = () => {
                   আপনার করা সকল ক্রয়ের রসিদ ও বিস্তারিত তথ্য
                 </p>
               </div>
-              <span className="px-3 py-1 bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-bold text-xs rounded-full">
+              <span className="text-xs font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
                 মোট {customerOrders.length} টি অর্ডার
               </span>
             </div>
@@ -331,15 +332,19 @@ export const CustomerDashboard: React.FC = () => {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700/60 pb-3">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-black text-sm text-neutral-900 dark:text-white">
                               #{order.id}
                             </span>
-                            <span className="px-2 py-0.5 bg-neutral-200 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-[10px] font-bold rounded">
-                              {order.paymentMethod?.toUpperCase()}
+                            <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                              · {order.paymentMethod?.toUpperCase()}
+                            </span>
+                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              · {(order.deliveryCategory || order.deliverySnapshot?.deliveryCategory) === 'OUT_OF_ZONE' ? 'Out-of-Zone' : 'Within-Zone'}
+                              {order.deliverySnapshot?.distanceKm ? ` (${order.deliverySnapshot.distanceKm} km)` : ''}
                             </span>
                           </div>
-                          <span className="text-xs text-neutral-500 flex items-center gap-1 mt-0.5">
+                          <span className="text-xs text-neutral-500 flex items-center gap-1 mt-0.5 tabular-nums">
                             <Calendar className="w-3.5 h-3.5 text-neutral-400" />
                             {order.createdAt ? new Date(order.createdAt).toLocaleDateString('bn-BD', { year: 'numeric', month: 'short', day: 'numeric' }) : 'N/A'}
                           </span>
@@ -347,11 +352,52 @@ export const CustomerDashboard: React.FC = () => {
 
                         <div className="text-right">
                           <span className="text-[10px] text-neutral-400 block font-semibold">Total Payable</span>
-                          <span className="font-black font-mono text-base text-emerald-600 dark:text-emerald-400">
+                          <span className="font-black font-mono tabular-nums text-base text-emerald-600 dark:text-emerald-400">
                             ৳{(order.grandTotal ?? 0).toLocaleString()}
                           </span>
                         </div>
                       </div>
+
+                      {/* Customer Consent Banner for Out-of-Zone Extra Delivery Charge */}
+                      {order.outOfZoneDeliveryRequest?.status === 'approved_pending_customer_consent' && (
+                        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-xl space-y-2.5 text-xs">
+                          <div className="font-bold text-amber-950 dark:text-amber-200">
+                            অতিরিক্ত ডেলিভারি চার্জ সম্মতি প্রয়োজন (Out-of-Zone রাইডার অনুমোদিত)
+                          </div>
+                          <p className="text-amber-800 dark:text-amber-300 leading-relaxed tabular-nums">
+                            আপনার জোনে ফ্রি রাইডার না থাকায় <strong>{order.outOfZoneDeliveryRequest.candidateRiderName}</strong> ({order.outOfZoneDeliveryRequest.candidateRiderZoneName}) রাইডারকে নির্ধারণ করা হয়েছে।
+                            স্ট্যান্ডার্ড চার্জ <strong>৳{order.outOfZoneDeliveryRequest.standardWithinZoneCharge}</strong> এর পরিবর্তে মোট Out-of-Zone চার্জ <strong>৳{order.outOfZoneDeliveryRequest.outOfZoneCharge}</strong> (অতিরিক্ত <strong>+৳{order.outOfZoneDeliveryRequest.additionalChargeAmount}</strong>)।
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = respondToAdditionalDeliveryCharge(order.id, true);
+                                setConsentFeedback({ orderId: order.id, success: res.success, message: res.message });
+                              }}
+                              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg transition cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              অতিরিক্ত চার্জ অনুমোদন করুন (+৳{order.outOfZoneDeliveryRequest.additionalChargeAmount})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = respondToAdditionalDeliveryCharge(order.id, false);
+                                setConsentFeedback({ orderId: order.id, success: res.success, message: res.message });
+                              }}
+                              className="px-3.5 py-1.5 bg-white dark:bg-neutral-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50 font-bold rounded-lg transition cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              সম্মতি বাতিল করুন
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {consentFeedback && consentFeedback.orderId === order.id && (
+                        <div className={`p-2.5 rounded-lg text-xs font-semibold ${consentFeedback.success ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'}`}>
+                          {consentFeedback.message}
+                        </div>
+                      )}
 
                       {/* Items Preview */}
                       <div className="flex flex-wrap items-center justify-between gap-3 text-xs">

@@ -33,7 +33,8 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useNetworkMarketing } from '../../context/NetworkMarketingContext';
 import { useSystemSettings } from '../../context/SystemSettingsContext';
 import { formatPV } from '../../lib/ecommerce-data';
-import { roleLabels } from '../../lib/i18n';
+import { getRoleVisibleName, normalizeUserRole } from '../../lib/rbac';
+import { shouldHideNetworkMetricsInDashboardHeader } from '../../lib/routing';
 import { NotificationBell } from './NotificationBell';
 import { SettingsModal } from './SettingsModal';
 import { NetworkMemberProfileModal } from '../profile/NetworkMemberProfileModal';
@@ -71,13 +72,15 @@ interface DashboardHeaderProps {
   subtitle?: string;
   icon?: React.ReactNode;
   rightAction?: React.ReactNode;
+  hideNetworkMetrics?: boolean;
 }
 
 export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   title,
   subtitle,
   icon,
-  rightAction
+  rightAction,
+  hideNetworkMetrics
 }) => {
   const { currentUser, activeRole, logout } = useAuth();
   const { language } = useLanguage();
@@ -120,30 +123,8 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
 
   if (!currentUser) return null;
 
-  // Role display label formatter
-  const getFormattedRoleLabel = (role: UserRole, lang: 'bn' | 'en') => {
-    switch (role) {
-      case 'super_admin':
-        return lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin';
-      case 'admin':
-        return lang === 'bn' ? 'অ্যাডমিন' : 'Admin';
-      case 'customer':
-        return lang === 'bn' ? 'কাস্টমার' : 'Customer';
-      case 'network_member':
-        return lang === 'bn' ? 'নেটওয়ার্ক অ্যাক্টিভ মেম্বার' : 'Network Active Member';
-      case 'dealer':
-      case 'vendor':
-        return lang === 'bn' ? 'ডিলার' : 'Dealer';
-      case 'operations_partner':
-        return lang === 'bn' ? 'অপারেশনস পার্টনার' : 'Operations Partner';
-      case 'delivery_rider':
-        return lang === 'bn' ? 'ডেলিভারি ম্যান' : 'Delivery Man';
-      default:
-        return roleLabels[role]?.[lang] || role;
-    }
-  };
-
-  const roleLabel = getFormattedRoleLabel(activeRole, language);
+  // Role display label formatter (Strictly 10 Approved Roles)
+  const roleLabel = getRoleVisibleName(normalizeUserRole(activeRole), language);
 
   // Single Permanent Member ID throughout the platform (AB-...)
   const permanentMemberId =
@@ -154,12 +135,16 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
     currentUser.permanentMemberId ||
     COMPANY_MASTER_ROOT_ID;
 
+  // Hide customer affiliate/binary metrics cleanly for Managing Director and executive governance dashboards
+  const suppressNetworkUi = shouldHideNetworkMetricsInDashboardHeader(activeRole, hideNetworkMetrics);
+
   // Check network active status across contexts
   const isNetworkActive =
-    Boolean(currentMember && currentMember.active !== false && (currentMember.pv || 0) > 0) ||
-    currentUser.isNetworkActive ||
-    activeRole === 'network_member' ||
-    networkContextActive;
+    !suppressNetworkUi &&
+    (Boolean(currentMember && currentMember.active !== false && (currentMember.pv || 0) > 0) ||
+      currentUser.isNetworkActive ||
+      normalizeUserRole(activeRole) === 'networker' ||
+      networkContextActive);
 
   // Account status formatting
   const isAccountActive = currentUser.accountStatus === 'active';
@@ -342,17 +327,18 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
               className="relative group cursor-pointer shrink-0"
               title="View Profile Details"
             >
-              <img
-                src={
-                  currentUser.profilePhotoUrl ||
-                  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=250'
-                }
-                alt={currentUser.fullName}
-                className="w-12 h-12 rounded-2xl object-cover border-2 border-[#157347] shadow-xs group-hover:scale-105 transition-transform"
-              />
-              <span className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white ${
-                isAccountActive ? 'bg-[#198754]' : 'bg-neutral-400'
-              }`} />
+              {currentUser.profilePhotoUrl ? (
+                <img
+                  src={currentUser.profilePhotoUrl}
+                  alt={currentUser.fullName}
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-2xl object-cover border-2 border-[#157347] shadow-xs group-hover:scale-105 transition-transform"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-2xl bg-[#E8F5E9] text-[#157347] font-black text-sm flex items-center justify-center border-2 border-[#157347] shadow-xs group-hover:scale-105 transition-transform">
+                  {(currentUser.fullName || 'AB').slice(0, 2).toUpperCase()}
+                </div>
+              )}
             </button>
 
             <div className="space-y-1">
@@ -416,19 +402,21 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
               )}
             </div>
 
-            {/* 🌐 Network Status */}
-            <div className={`px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 shadow-xs ${
-              isNetworkActive
-                ? 'bg-teal-50 border-teal-300 text-teal-900'
-                : 'bg-neutral-100 border-neutral-300 text-neutral-600'
-            }`}>
-              <Globe className={`w-3.5 h-3.5 ${isNetworkActive ? 'text-teal-600 animate-pulse' : 'text-neutral-400'}`} />
-              <span>
-                🌐 {isNetworkActive
-                  ? (language === 'bn' ? 'নেটওয়ার্ক সক্রিয় মেম্বার' : 'Active Member')
-                  : (language === 'bn' ? 'নেটওয়ার্ক অসক্রিয়' : 'Inactive Member')}
-              </span>
-            </div>
+            {/* 🌐 Network Status (Shown strictly on customer / networker / operational views, hidden on MD/Admin executive views) */}
+            {!suppressNetworkUi && (
+              <div className={`px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 shadow-xs ${
+                isNetworkActive
+                  ? 'bg-teal-50 border-teal-300 text-teal-900'
+                  : 'bg-neutral-100 border-neutral-300 text-neutral-600'
+              }`}>
+                <Globe className={`w-3.5 h-3.5 ${isNetworkActive ? 'text-teal-600' : 'text-neutral-400'}`} />
+                <span>
+                  🌐 {isNetworkActive
+                    ? (language === 'bn' ? 'নেটওয়ার্ক সক্রিয় মেম্বার' : 'Active Member')
+                    : (language === 'bn' ? 'নেটওয়ার্ক অসক্রিয়' : 'Inactive Member')}
+                </span>
+              </div>
+            )}
 
             {/* ⚡ Pilot Mode Badge */}
             <div className={`px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 shadow-xs ${
@@ -436,7 +424,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
                 ? 'bg-amber-50 border-amber-300 text-amber-900'
                 : 'bg-emerald-50 border-emerald-300 text-emerald-900'
             }`}>
-              <Sparkles className={`w-3.5 h-3.5 ${isPilotMode ? 'text-amber-600 animate-spin' : 'text-[#198754]'}`} />
+              <Sparkles className={`w-3.5 h-3.5 ${isPilotMode ? 'text-amber-600' : 'text-[#198754]'}`} />
               <span>
                 {isPilotMode
                   ? `⚡ PILOT MODE: ${pilotArea.upazilaBn}`
@@ -463,7 +451,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
                     : 'Network Active Member Dashboard Metrics'}
                 </span>
               </div>
-              <span className="text-[10px] bg-[#E8F5E9] text-[#157347] font-mono px-2 py-0.5 rounded-full border border-[#A5D6A7] font-bold">
+              <span className="text-[10px] bg-[#E8F5E9] text-[#157347] font-mono tabular-nums px-2 py-0.5 rounded-md border border-[#A5D6A7] font-bold">
                 Member ID: {permanentMemberId}
               </span>
             </div>

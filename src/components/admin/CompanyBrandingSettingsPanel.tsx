@@ -48,7 +48,9 @@ export const CompanyBrandingSettingsPanel: React.FC = () => {
   const [officialPhone, setOfficialPhone] = useState(systemSettings.officialPhone || '');
   const [companyAddress, setCompanyAddress] = useState(systemSettings.companyAddress || '');
   const [websiteUrl, setWebsiteUrl] = useState(systemSettings.websiteUrl || '');
-  const [companyLogoUrl, setCompanyLogoUrl] = useState(systemSettings.companyLogoUrl || '/apon-bazar-logo.png');
+  const [companyLogoUrl, setCompanyLogoUrl] = useState(
+    systemSettings.companyLogoUrl || '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png'
+  );
   const [invoiceDisplayInfo, setInvoiceDisplayInfo] = useState(systemSettings.invoiceDisplayInfo || '');
   const [emailSenderName, setEmailSenderName] = useState(systemSettings.emailSenderName || 'APON BAZAR');
   const [emailSenderEmail, setEmailSenderEmail] = useState(systemSettings.emailSenderEmail || '');
@@ -73,7 +75,7 @@ export const CompanyBrandingSettingsPanel: React.FC = () => {
     setOfficialPhone(src.officialPhone || '');
     setCompanyAddress(src.companyAddress || '');
     setWebsiteUrl(src.websiteUrl || '');
-    setCompanyLogoUrl(src.companyLogoUrl || '/apon-bazar-logo.png');
+    setCompanyLogoUrl(src.companyLogoUrl || '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png');
     setInvoiceDisplayInfo(src.invoiceDisplayInfo || '');
     setEmailSenderName(src.emailSenderName || src.companyName || 'APON BAZAR');
     setEmailSenderEmail(src.emailSenderEmail || '');
@@ -200,7 +202,7 @@ export const CompanyBrandingSettingsPanel: React.FC = () => {
         officialPhone: officialPhone.trim(),
         companyAddress: companyAddress.trim(),
         websiteUrl: websiteUrl.trim(),
-        companyLogoUrl: companyLogoUrl.trim() || '/apon-bazar-logo.png',
+        companyLogoUrl: companyLogoUrl.trim() || '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png',
         invoiceDisplayInfo: invoiceDisplayInfo.trim(),
         emailSenderName: emailSenderName.trim() || companyName.trim(),
         emailSenderEmail: emailSenderEmail.trim(),
@@ -255,12 +257,12 @@ export const CompanyBrandingSettingsPanel: React.FC = () => {
           {/* Live Brand Preview Pill */}
           <div className="flex items-center gap-3 bg-[#F4FBF5] border border-[#C8E6C9] rounded-xl px-3.5 py-2 shrink-0">
             <img
-              src={companyLogoUrl || '/apon-bazar-logo.png'}
+              src={companyLogoUrl || '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png'}
               alt={companyName}
               onError={(e) => {
-                (e.currentTarget as HTMLImageElement).src = '/apon-bazar-logo.png';
+                (e.currentTarget as HTMLImageElement).src = '/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png';
               }}
-              className="w-9 h-9 rounded-lg object-cover border border-emerald-200 bg-white"
+              className="h-10 w-auto max-w-[140px] rounded-lg object-contain border border-emerald-200 bg-[#007a00]/5"
             />
             <div>
               <div className="text-xs font-black text-[#157347] uppercase leading-tight">{companyName || 'APON BAZAR'}</div>
@@ -348,7 +350,7 @@ export const CompanyBrandingSettingsPanel: React.FC = () => {
                   id="input-company-logo-url"
                   value={companyLogoUrl}
                   onChange={(e) => setCompanyLogoUrl(e.target.value)}
-                  placeholder="/apon-bazar-logo.png"
+                  placeholder="/assets/aistudio/Apon_Bazar_Dynamic_Shopping_Logo_ac6730a7.png"
                   className="flex-1 bg-[#F4FBF5] border border-[#C8E6C9] focus:bg-white focus:border-[#198754] rounded-xl p-2.5 text-neutral-900 font-mono outline-none"
                 />
                 <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#E8F5E9] hover:bg-[#C8E6C9] text-[#157347] border border-[#A5D6A7] rounded-xl font-bold cursor-pointer transition-colors shrink-0">

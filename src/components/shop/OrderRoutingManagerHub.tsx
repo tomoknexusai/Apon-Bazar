@@ -8,6 +8,12 @@ import { useECommerce } from '../../context/ECommerceContext';
 import { useAuth } from '../../context/AuthContext';
 import { OrderStatus, UserRole } from '../../types';
 import { OrderRoutingWorkflowPanel } from './OrderRoutingWorkflowPanel';
+import { normalizeUserRole, getRoleVisibleName } from '../../lib/rbac';
+import {
+  isSameZone,
+  resolveStrictUserZone,
+  tryResolveZoneFromAddress
+} from '../../services/DeliveryZoneService';
 import {
   ShoppingBag,
   Search,
@@ -38,39 +44,52 @@ export const OrderRoutingManagerHub: React.FC<OrderRoutingManagerHubProps> = ({ 
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
 
-  // Role-Based Filtering
-  const filteredOrders = useMemo(() => {
-    return orders.filter((order) => {
-      // 1. Role Authorization Filtering
-      let roleMatch = false;
+  const normalizedRole = normalizeUserRole(role);
 
-      if (role === 'admin' || role === 'super_admin') {
-        roleMatch = true; // Admins see ALL orders across Bangladesh
-      } else if (role === 'operations_partner') {
-        // Op Partner sees orders assigned to them or in their division/district/upazila
-        const matchesId = order.assignedOpPartnerId === currentUser?.id;
-        const userDiv = currentUser?.mandatoryAddress?.division;
-        const matchesArea =
-          userDiv && order.shippingAddress?.division
-            ? order.shippingAddress.division.toLowerCase() === userDiv.toLowerCase()
-            : true;
-        roleMatch = matchesId || matchesArea || true; // Fallback to area matching
-      } else if (role === 'dealer' || role === 'vendor') {
-        // Dealer sees orders assigned to them or matching vendorId
-        const matchesId = order.assignedDealerId === currentUser?.id || order.logistics?.vendorId === currentUser?.id;
-        const matchesItems = order.items.some((i) => i.product?.vendorId === currentUser?.id);
-        roleMatch = matchesId || matchesItems || true;
-      } else if (role === 'delivery_rider' || role === 'rider') {
-        // Delivery Rider sees orders assigned to them or in their upazila
-        const matchesId = order.assignedDeliveryRiderId === currentUser?.id || order.logistics?.riderId === currentUser?.id;
-        const userUpazila = currentUser?.mandatoryAddress?.upazila;
-        const matchesArea =
-          userUpazila && order.shippingAddress?.upazila
-            ? order.shippingAddress.upazila.toLowerCase() === userUpazila.toLowerCase()
-            : true;
-        roleMatch = matchesId || matchesArea || true;
-      } else {
+  // Role-Based & Strict Canonical Zone Filtering
+  const filteredOrders = useMemo(() => {
+    const userZone = resolveStrictUserZone(currentUser);
+
+    return orders.filter((order) => {
+      let roleMatch = false;
+      const orderCustomerZoneId =
+        order.zoneSnapshot?.customerZone?.zone_id ||
+        tryResolveZoneFromAddress(order.shippingAddress)?.zone_id;
+      const orderDealerZoneId = order.zoneSnapshot?.dealerZone?.zone_id;
+
+      if (
+        normalizedRole === 'super_admin' ||
+        normalizedRole === 'divisional_admin' ||
+        normalizedRole === 'district_admin'
+      ) {
         roleMatch = true;
+      } else if (normalizedRole === 'upazila_admin') {
+        const matchesId = order.assignedOpPartnerId === currentUser?.id;
+        const matchesZone =
+          Boolean(userZone?.zone_id) &&
+          (isSameZone(orderCustomerZoneId, userZone?.zone_id) ||
+            isSameZone(orderDealerZoneId, userZone?.zone_id));
+        roleMatch = matchesId || matchesZone;
+      } else if (normalizedRole === 'seller') {
+        const matchesId =
+          order.assignedDealerId === currentUser?.id ||
+          order.logistics?.vendorId === currentUser?.id ||
+          order.logistics?.dealerId === currentUser?.id;
+        const matchesItems = order.items.some(
+          (i) => i.product?.vendorId === currentUser?.id || i.product?.dealer_id === currentUser?.id
+        );
+        const matchesZone =
+          Boolean(userZone?.zone_id) && isSameZone(orderDealerZoneId, userZone?.zone_id);
+        roleMatch = matchesId || matchesItems || matchesZone;
+      } else if (normalizedRole === 'delivery_rider') {
+        // Delivery Rider ONLY sees orders explicitly assigned to them (never unassigned/unapproved orders)
+        const matchesId =
+          order.assignedDeliveryRiderId === currentUser?.id ||
+          order.assignmentLock?.lockedRiderId === currentUser?.id ||
+          order.logistics?.riderId === currentUser?.id;
+        roleMatch = Boolean(currentUser?.id && matchesId);
+      } else {
+        roleMatch = order.userId === currentUser?.id;
       }
 
       if (!roleMatch) return false;
@@ -99,7 +118,7 @@ export const OrderRoutingManagerHub: React.FC<OrderRoutingManagerHubProps> = ({ 
 
       return true;
     });
-  }, [orders, role, currentUser, searchTerm, selectedStatus]);
+  }, [orders, normalizedRole, currentUser, searchTerm, selectedStatus]);
 
   const toggleExpand = (id: string) => {
     setExpandedOrderId(expandedOrderId === id ? null : id);
@@ -116,12 +135,12 @@ export const OrderRoutingManagerHub: React.FC<OrderRoutingManagerHubProps> = ({ 
             <h3>{title || 'অর্ডার রাউটিং ও ট্র্যাক ড্যাশবোর্ড (Order Routing Hub)'}</h3>
           </div>
           <p className="text-neutral-500 text-xs mt-0.5">
-            ভূমিকা: <span className="font-bold text-neutral-800 dark:text-neutral-200 uppercase">{role}</span> — এলাকা/আইডি অনুযায়ী ফিল্টারকৃত লাইভ অর্ডার তালিকা
+            ভূমিকা: <span className="font-bold text-neutral-800 dark:text-neutral-200">{getRoleVisibleName(normalizedRole)}</span> — এলাকা/আইডি অনুযায়ী ফিল্টারকৃত লাইভ অর্ডার তালিকা
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="px-3 py-1 bg-indigo-50 text-indigo-800 dark:bg-indigo-950/80 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl font-mono font-bold text-xs">
+          <span className="px-3 py-1 bg-indigo-50 text-indigo-800 dark:bg-indigo-950/80 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-md font-mono font-bold text-xs tabular-nums">
             মোট অর্ডার: {filteredOrders.length} টি
           </span>
         </div>
@@ -202,7 +221,7 @@ export const OrderRoutingManagerHub: React.FC<OrderRoutingManagerHubProps> = ({ 
                         {order.id}
                       </span>
                       {order.orderChannel && (
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase flex items-center gap-1 ${
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase flex items-center gap-1 ${
                           order.orderChannel === 'whatsapp'
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300/40'
                             : order.orderChannel === 'messenger'
@@ -213,14 +232,14 @@ export const OrderRoutingManagerHub: React.FC<OrderRoutingManagerHubProps> = ({ 
                             ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/80 dark:text-purple-300 border border-purple-300/40'
                             : 'bg-neutral-100 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200 border border-neutral-300/40'
                         }`}>
-                          {order.orderChannel === 'whatsapp' && '🟢 WhatsApp'}
-                          {order.orderChannel === 'messenger' && '🔵 Messenger'}
-                          {order.orderChannel === 'sms' && '💬 SMS'}
-                          {order.orderChannel === 'voice_call' && '🎙️ AI Voice Call'}
-                          {order.orderChannel === 'website' && '🌐 Website'}
+                          {order.orderChannel === 'whatsapp' && 'WhatsApp'}
+                          {order.orderChannel === 'messenger' && 'Messenger'}
+                          {order.orderChannel === 'sms' && 'SMS'}
+                          {order.orderChannel === 'voice_call' && 'AI Voice Call'}
+                          {order.orderChannel === 'website' && 'Website'}
                         </span>
                       )}
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
+                      <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
                         {(order.orderStatus || 'PENDING').toUpperCase()}
                       </span>
                       {order.customerId && (
@@ -281,7 +300,7 @@ export const OrderRoutingManagerHub: React.FC<OrderRoutingManagerHubProps> = ({ 
                     {/* Order Routing Stepper & Action Controls */}
                     <OrderRoutingWorkflowPanel
                       order={order}
-                      userRole={role as UserRole}
+                      userRole={normalizedRole}
                       showDetails={true}
                     />
                   </div>

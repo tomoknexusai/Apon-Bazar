@@ -19,7 +19,7 @@
 import React, { useState, useRef, useCallback } from 'react';
 import {
   ZoomIn,
-  Sparkles,
+  Package,
   Maximize2,
   ChevronLeft,
   ChevronRight,
@@ -54,12 +54,9 @@ export const ProductImageMagnifier: React.FC<ProductImageMagnifierProps> = ({
 
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Safe images fallback
-  const validImages = images && images.length > 0
-    ? images
-    : ['https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&q=80&w=800'];
-
-  const currentImage = validImages[activeIndex] || validImages[0];
+  // Safe images check (never depend on fragile external fallback URLs)
+  const validImages = images && images.length > 0 ? images.filter(Boolean) : [];
+  const currentImage = validImages[activeIndex] || validImages[0] || '';
 
   // Mouse Move tracking for exact area magnification
   const handleMouseMove = useCallback(
@@ -121,20 +118,30 @@ export const ProductImageMagnifier: React.FC<ProductImageMagnifierProps> = ({
         onClick={handleClick}
         title="ক্লিক করে বড় ফুল-স্ক্রিন ভিউয়ার খুলুন"
       >
-        {/* The Scalable High-Quality Product Image */}
+        {/* The Scalable High-Quality Product Image or Domain Fallback */}
         <div className="w-full h-full relative overflow-hidden">
-          <img
-            src={currentImage}
-            alt={productTitle}
-            className="w-full h-full object-cover select-none pointer-events-none transition-transform duration-100 ease-out"
-            style={{
-              transformOrigin: `${mousePos.x}% ${mousePos.y}%`,
-              transform: isHovering && !isTouchDevice ? `scale(${zoomLevel})` : 'scale(1)',
-              filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.05))'
-            }}
-            loading="eager"
-            decoding="async"
-          />
+          {currentImage ? (
+            <img
+              src={currentImage}
+              alt={productTitle}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover select-none pointer-events-none transition-transform duration-100 ease-out"
+              style={{
+                transformOrigin: `${mousePos.x}% ${mousePos.y}%`,
+                transform: isHovering && !isTouchDevice ? `scale(${zoomLevel})` : 'scale(1)',
+                filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.05))'
+              }}
+              loading="eager"
+              decoding="async"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-400 p-4 text-center">
+              <Package className="w-12 h-12 text-emerald-600/60" />
+              <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 line-clamp-2">
+                {productTitle}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Optional Custom Badges (e.g. Discount, PV point) */}
@@ -179,30 +186,34 @@ export const ProductImageMagnifier: React.FC<ProductImageMagnifierProps> = ({
           </>
         )}
 
-        {/* Desktop Magnifying Glass Status Indicator Badge */}
-        <div
-          className="hidden sm:flex absolute bottom-3 left-3 z-10 items-center gap-1 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-white text-[11px] font-medium shadow-md pointer-events-none transition-all duration-200"
-          style={{ opacity: isHovering ? 0.9 : 0.7 }}
-        >
-          {isHovering ? (
-            <>
-              <ZoomIn className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-              <span className="text-emerald-300 font-bold">{Math.round(zoomLevel * 100)}% জুম</span>
-              <span className="text-neutral-400 text-[10px] hidden md:inline">• ক্লিক করে ফুলস্ক্রিন</span>
-            </>
-          ) : (
-            <>
-              <Eye className="w-3.5 h-3.5 text-neutral-300" />
-              <span>হোভার করে ম্যাগনিফাই • ক্লিক করে ফুলস্ক্রিন</span>
-            </>
-          )}
-        </div>
+        {/* Desktop Magnifying Glass Status Indicator */}
+        {currentImage && (
+          <div
+            className="hidden sm:flex absolute bottom-3 left-3 z-10 items-center gap-1 px-2.5 py-1 rounded-md bg-black/60 backdrop-blur-md text-white text-[11px] font-medium shadow-md pointer-events-none transition-all duration-200"
+            style={{ opacity: isHovering ? 0.9 : 0.7 }}
+          >
+            {isHovering ? (
+              <>
+                <ZoomIn className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-emerald-300 font-bold tabular-nums">{Math.round(zoomLevel * 100)}% জুম</span>
+                <span className="text-neutral-400 text-[10px] hidden md:inline">• ক্লিক করে ফুলস্ক্রিন</span>
+              </>
+            ) : (
+              <>
+                <Eye className="w-3.5 h-3.5 text-neutral-300" />
+                <span>হোভার করে ম্যাগনিফাই • ক্লিক করে ফুলস্ক্রিন</span>
+              </>
+            )}
+          </div>
+        )}
 
-        {/* Mobile Tap Cue Badge */}
-        <div className="sm:hidden absolute bottom-3 left-3 z-10 flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-white text-[10px] font-medium shadow-md pointer-events-none">
-          <Maximize2 className="w-3 h-3 text-emerald-400" />
-          <span>ট্যাপ করে ফুল-স্ক্রিন ও জুম করুন</span>
-        </div>
+        {/* Mobile Tap Cue */}
+        {currentImage && (
+          <div className="sm:hidden absolute bottom-3 left-3 z-10 flex items-center gap-1 px-2.5 py-1 rounded-md bg-black/60 backdrop-blur-md text-white text-[10px] font-medium shadow-md pointer-events-none">
+            <Maximize2 className="w-3 h-3 text-emerald-400" />
+            <span>ট্যাপ করে ফুল-স্ক্রিন ও জুম করুন</span>
+          </div>
+        )}
 
         {/* Expand / Fullscreen Button on Top Right */}
         <button

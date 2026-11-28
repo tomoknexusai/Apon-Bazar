@@ -33,6 +33,7 @@ import {
 } from './companyAccountsAuthStore';
 import { createCrossProcessLock } from './fileLock';
 import { isValidEmailAddress } from './companySettingsStore';
+import { isApprovedRole, normalizeRoleList, normalizeUserRole } from '../lib/rbac';
 
 export interface PersistedCustomerAuthRecord {
   userId: string;
@@ -381,13 +382,22 @@ export function createCustomerLedgerStore(customStorePath?: string) {
         const raw = fs.readFileSync(storePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<CustomerLedgerPayload>;
         if (parsed && Array.isArray(parsed.customerAccounts)) {
+          const normalizedAccounts = (parsed.customerAccounts || []).map((acc) => {
+            const normPrimary = normalizeUserRole(acc.primaryRole || 'customer');
+            const normRoles = normalizeRoleList(acc.roles, normPrimary);
+            return {
+              ...acc,
+              primaryRole: normPrimary,
+              roles: normRoles
+            };
+          });
           const payload: CustomerLedgerPayload = {
             version: Number(parsed.version) || 1,
             updatedAt: parsed.updatedAt || new Date().toISOString(),
-            customerAccounts: parsed.customerAccounts || [],
+            customerAccounts: normalizedAccounts,
             walletTransactions: Array.isArray(parsed.walletTransactions)
               ? parsed.walletTransactions
-              : buildSeededLegacyTransactions(),
+              : [],
             tokenTransactions: Array.isArray(parsed.tokenTransactions)
               ? parsed.tokenTransactions
               : [],
@@ -409,7 +419,7 @@ export function createCustomerLedgerStore(customStorePath?: string) {
       version: 1,
       updatedAt: new Date().toISOString(),
       customerAccounts: [],
-      walletTransactions: buildSeededLegacyTransactions(),
+      walletTransactions: [],
       tokenTransactions: [],
       packageActivations: []
     };
@@ -669,6 +679,34 @@ export function createCustomerLedgerStore(customStorePath?: string) {
           nextMandatoryAddress?.fullServiceAddress ||
           (up.address !== undefined ? String(up.address).trim() : existing.address);
 
+        if (params.allowAdminFields) {
+          if (up.primaryRole !== undefined && !isApprovedRole(up.primaryRole)) {
+            return {
+              success: false,
+              statusCode: 400,
+              message: `অবৈধ রোল '${up.primaryRole}'। শুধুমাত্র অনুমোদিত ১২টি রোল গ্রহণযোগ্য।`
+            };
+          }
+          if (Array.isArray(up.roles) && up.roles.some((r) => !isApprovedRole(r))) {
+            return {
+              success: false,
+              statusCode: 400,
+              message: 'অবৈধ রোল তালিকা! শুধুমাত্র অনুমোদিত ১২টি রোল গ্রহণযোগ্য।'
+            };
+          }
+        }
+
+        const nextPrimaryRole =
+          params.allowAdminFields && up.primaryRole
+            ? normalizeUserRole(up.primaryRole)
+            : existing.primaryRole;
+        const nextRoles =
+          params.allowAdminFields && Array.isArray(up.roles) && up.roles.length > 0
+            ? normalizeRoleList(up.roles, nextPrimaryRole)
+            : params.allowAdminFields && up.primaryRole
+            ? normalizeRoleList(existing.roles, nextPrimaryRole)
+            : existing.roles;
+
         const updated: PersistedCustomerAuthRecord = {
           ...existing,
           fullName: nextFullName,
@@ -689,14 +727,8 @@ export function createCustomerLedgerStore(customStorePath?: string) {
             params.allowAdminFields && up.accountStatus
               ? up.accountStatus
               : existing.accountStatus,
-          roles:
-            params.allowAdminFields && Array.isArray(up.roles) && up.roles.length > 0
-              ? up.roles
-              : existing.roles,
-          primaryRole:
-            params.allowAdminFields && up.primaryRole
-              ? up.primaryRole
-              : existing.primaryRole,
+          roles: nextRoles,
+          primaryRole: nextPrimaryRole,
           updatedAt: nowIso
         };
 
@@ -769,6 +801,15 @@ export function createCustomerLedgerStore(customStorePath?: string) {
             authenticated: false,
             statusCode: 401,
             message: 'পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে সঠিক পাসওয়ার্ড দিন।'
+          };
+        }
+
+        if (verified.accountStatus !== 'active') {
+          return {
+            matchedAccountRecord: true,
+            authenticated: false,
+            statusCode: 403,
+            message: 'আপনার অ্যাকাউন্টটি বর্তমানে নিষ্ক্রিয় বা সাসপেন্ড রয়েছে।'
           };
         }
 
@@ -1246,6 +1287,204 @@ export function createCustomerLedgerStore(customStorePath?: string) {
         }
       }
       return null;
+    },
+
+    changeOwnPassword: async (params: {
+      identifierOrUserId: string;
+      currentPassword: string;
+      newPassword: string;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+    }> => {
+      return runWithLock(() => {
+        const cleanId = (params.identifierOrUserId || '').trim().toLowerCase();
+        const curr = String(params.currentPassword || '').trim();
+        const nextPw = String(params.newPassword || '').trim();
+        if (!cleanId) {
+          return { success: false, statusCode: 400, message: 'Customer ID আবশ্যক।' };
+        }
+        const payload = loadFromDisk();
+        const idx = payload.customerAccounts.findIndex(
+          (a) =>
+            a.userId.toLowerCase() === cleanId ||
+            a.customerId.toLowerCase() === cleanId ||
+            a.username.toLowerCase() === cleanId ||
+            (a.email && a.email.toLowerCase() === cleanId)
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'কাস্টমার অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' };
+        }
+        const target = payload.customerAccounts[idx];
+        if (!curr || !scryptVerifyPassword(curr, target.passwordHash)) {
+          return { success: false, statusCode: 401, message: 'বর্তমান পাসওয়ার্ডটি সঠিক নয়!' };
+        }
+        if (nextPw.length < 6) {
+          return { success: false, statusCode: 400, message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!' };
+        }
+        if (nextPw === curr) {
+          return { success: false, statusCode: 400, message: 'নতুন পাসওয়ার্ডটি পুরনো পাসওয়ার্ড থেকে আলাদা হতে হবে!' };
+        }
+        const updated: PersistedCustomerAuthRecord = {
+          ...target,
+          passwordHash: scryptHashPassword(nextPw),
+          updatedAt: new Date().toISOString()
+        };
+        const nextAccounts = [...payload.customerAccounts];
+        nextAccounts[idx] = updated;
+        savePayload({ ...payload, customerAccounts: nextAccounts });
+        return {
+          success: true,
+          statusCode: 200,
+          message: 'পাসওয়ার্ড সফলভাবে পরিবর্তন ও ডাটাবেসে স্থায়ীভাবে সংরক্ষিত হয়েছে।'
+        };
+      });
+    },
+
+    resetPasswordBySuperAdmin: async (params: {
+      targetId: string;
+      newPassword: string;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+    }> => {
+      return runWithLock(() => {
+        const cleanId = (params.targetId || '').trim().toLowerCase();
+        const nextPw = String(params.newPassword || '').trim();
+        const payload = loadFromDisk();
+        const idx = payload.customerAccounts.findIndex(
+          (a) =>
+            a.userId.toLowerCase() === cleanId ||
+            a.customerId.toLowerCase() === cleanId ||
+            a.username.toLowerCase() === cleanId
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'কাস্টমার অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' };
+        }
+        if (nextPw.length < 6) {
+          return { success: false, statusCode: 400, message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!' };
+        }
+        const target = payload.customerAccounts[idx];
+        const updated: PersistedCustomerAuthRecord = {
+          ...target,
+          passwordHash: scryptHashPassword(nextPw),
+          updatedAt: new Date().toISOString()
+        };
+        const nextAccounts = [...payload.customerAccounts];
+        nextAccounts[idx] = updated;
+        savePayload({ ...payload, customerAccounts: nextAccounts });
+        return {
+          success: true,
+          statusCode: 200,
+          message: `কাস্টমার '${updated.fullName}' এর পাসওয়ার্ড স্থায়ীভাবে আপডেট করা হয়েছে।`
+        };
+      });
+    },
+
+    updateStatusBySuperAdmin: async (params: {
+      targetId: string;
+      accountStatus: PersistedCustomerAuthRecord['accountStatus'];
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+      account?: Omit<PersistedCustomerAuthRecord, 'passwordHash'>;
+    }> => {
+      return runWithLock(() => {
+        const cleanId = (params.targetId || '').trim().toLowerCase();
+        const payload = loadFromDisk();
+        const idx = payload.customerAccounts.findIndex(
+          (a) =>
+            a.userId.toLowerCase() === cleanId ||
+            a.customerId.toLowerCase() === cleanId ||
+            a.username.toLowerCase() === cleanId
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'কাস্টমার অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' };
+        }
+        const target = payload.customerAccounts[idx];
+        const updated: PersistedCustomerAuthRecord = {
+          ...target,
+          accountStatus: params.accountStatus,
+          updatedAt: new Date().toISOString()
+        };
+        const nextAccounts = [...payload.customerAccounts];
+        nextAccounts[idx] = updated;
+        savePayload({ ...payload, customerAccounts: nextAccounts });
+        const { passwordHash: _omit, ...sanitized } = updated;
+        return {
+          success: true,
+          statusCode: 200,
+          message: `কাস্টমার '${updated.fullName}' এর স্ট্যাটাস আপডেট করা হয়েছে।`,
+          account: sanitized
+        };
+      });
+    },
+
+    deleteCustomerSafely: async (params: {
+      targetId: string;
+      protectedIds?: Set<string>;
+    }): Promise<{
+      success: boolean;
+      statusCode: number;
+      message: string;
+    }> => {
+      return runWithLock(() => {
+        const clean = (params.targetId || '').trim().toLowerCase();
+        const payload = loadFromDisk();
+        const idx = payload.customerAccounts.findIndex(
+          (a) =>
+            a.userId.toLowerCase() === clean ||
+            a.customerId.toLowerCase() === clean ||
+            a.username.toLowerCase() === clean
+        );
+        if (idx === -1) {
+          return { success: false, statusCode: 404, message: 'কাস্টমার অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' };
+        }
+        const target = payload.customerAccounts[idx];
+        const keys = new Set([target.userId.toLowerCase(), target.customerId.toLowerCase()]);
+
+        if (
+          params.protectedIds &&
+          (params.protectedIds.has(target.userId) || params.protectedIds.has(target.customerId))
+        ) {
+          return {
+            success: false,
+            statusCode: 409,
+            message: `অ্যাকাউন্ট '${target.fullName}' (${target.customerId}) প্রকৃত অর্ডার বা বাইনারি রেফারেল ট্রি-র সাথে যুক্ত থাকায় ডিলিট করা যাবে না।`
+          };
+        }
+
+        const hasWallet = payload.walletTransactions.some((t) => keys.has((t.userId || '').toLowerCase()));
+        const hasToken = payload.tokenTransactions.some(
+          (t) =>
+            keys.has((t.userId || '').toLowerCase()) ||
+            keys.has((t.customerId || '').toLowerCase())
+        );
+        const hasAct = payload.packageActivations.some(
+          (p) =>
+            keys.has((p.userId || '').toLowerCase()) ||
+            keys.has((p.customerId || '').toLowerCase())
+        );
+
+        if (hasWallet || hasToken || hasAct) {
+          return {
+            success: false,
+            statusCode: 409,
+            message: `অ্যাকাউন্ট '${target.fullName}' (${target.customerId}) এর নামে ওয়ালেট, টোকেন বা প্যাকেজ অ্যাক্টিভেশন রেকর্ড থাকায় এটি স্থায়ীভাবে সংরক্ষিত রাখা হয়েছে।`
+          };
+        }
+
+        const nextAccounts = payload.customerAccounts.filter((_, i) => i !== idx);
+        savePayload({ ...payload, customerAccounts: nextAccounts });
+        return {
+          success: true,
+          statusCode: 200,
+          message: `অ্যাকাউন্ট '${target.fullName}' (${target.customerId}) সফলভাবে মুছে ফেলা হয়েছে।`
+        };
+      });
     }
   };
 }

@@ -16,10 +16,11 @@ import {
   KycStatus,
   FIXED_SUPER_ADMIN_ID,
   BusinessType,
-  FinalRole
+  FinalRole,
+  TerritoryAssignment
 } from '../types';
 import { UniqueIdService } from '../services/UniqueIdService';
-import { initialSeedUsers, initialSystemSettings, initialAuditLogs, supabase, isSupabaseConfigured } from '../lib/supabase';
+import { initialSeedUsers, initialSystemSettings, initialAuditLogs, CONFIRMED_DEMO_USER_IDS, supabase, isSupabaseConfigured } from '../lib/supabase';
 import { getZoneByUpazila } from '../services/DeliveryZoneService';
 import {
   isRoleAuthorized,
@@ -30,17 +31,23 @@ import {
   validateSuperAdminImmutability,
   resolveUserHighestRole,
   getDashboardPathForRole,
-  normalizeUserRole
+  normalizeUserRole,
+  normalizeRoleList,
+  isApprovedRole
 } from '../lib/rbac';
+import {
+  resolveSessionActiveRole,
+  reconcileRoleAfterProfileSync
+} from '../lib/routing';
 import {
   hashPassword,
   hashPasswordSync,
   verifyPassword,
   verifyPasswordSync,
-  generateRoleUniqueId,
   getRoleBanglaName,
   normalizeRoleTier
 } from '../lib/security';
+import { findBDDivisionByIdOrName } from '../lib/adminTerritory';
 
 export interface ActiveUserFilterParams {
   search?: string;
@@ -114,7 +121,30 @@ interface AuthContextType {
     currentPass: string,
     newPass: string
   ) => Promise<{ success: boolean; message: string }>;
-  deleteUserByAdmin: (userId: string) => { success: boolean; message: string };
+  deleteUserByAdmin: (userId: string) => Promise<{ success: boolean; message: string }>;
+  createUserBySuperAdmin: (userData: {
+    fullName: string;
+    email?: string;
+    mobileNumber: string;
+    password?: string;
+    primaryRole: UserRole;
+    roles?: UserRole[];
+    mandatoryAddress?: Partial<ServiceAddress>;
+    divisionId?: string;
+    districtId?: string;
+    upazilaId?: string;
+    zoneId?: string;
+    zoneName?: string;
+    territoryAssignment?: TerritoryAssignment | null;
+    shopName?: string;
+    businessType?: BusinessType;
+    nationalId?: string;
+    dateOfBirth?: string;
+    gender?: string;
+  }) => Promise<{ success: boolean; message: string; user?: UserProfile }>;
+  cleanupConfirmedDemoUsers: (
+    dryRun?: boolean
+  ) => Promise<{ success: boolean; removedUserIds: string[]; removedCount: number; message: string }>;
   rollbackUserRegistration: (userId: string) => void;
   adjustUserWalletByAdmin: (
     userId: string,
@@ -192,7 +222,7 @@ interface AuthContextType {
     userId: string,
     newStatus: AccountStatus,
     reason?: string
-  ) => { success: boolean; message: string };
+  ) => Promise<{ success: boolean; message: string }>;
   resetUserPasswordBySuperAdmin: (
     userId: string,
     newPass: string,
@@ -243,44 +273,48 @@ const STORAGE_IS_LOGGED_IN_KEY = 'gb_bd_is_logged_in';
 const STORAGE_ACTIVE_ROLE_KEY = 'gb_bd_active_role';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const confirmedDemoIdSet = React.useMemo(
+    () => new Set<string>(CONFIRMED_DEMO_USER_IDS as readonly string[]),
+    []
+  );
+
   const [users, setUsers] = useState<UserProfile[]>(() => {
+    const demoSet = new Set<string>(CONFIRMED_DEMO_USER_IDS as readonly string[]);
     try {
       const saved = localStorage.getItem(STORAGE_USERS_KEY);
       if (saved) {
         let parsed: UserProfile[] = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // Smooth migration of legacy super admin ID to immutable APON-SADMIN-001
-          parsed = parsed.map((u) => {
-            if (
-              u.id === 'usr-super-admin-01' ||
-              u.id === FIXED_SUPER_ADMIN_ID ||
-              u.permanentMemberId === 'GBBD-001000' ||
-              u.permanentMemberId === FIXED_SUPER_ADMIN_ID ||
-              u.email === 'khatibesdo@gmail.com'
-            ) {
+          // Strip confirmed demo/seed accounts and normalize strictly to the 10 approved roles
+          parsed = parsed
+            .filter((u) => u && u.id && !demoSet.has(u.id))
+            .map((u) => {
+              if (
+                u.id === 'usr-super-admin-01' ||
+                u.id === FIXED_SUPER_ADMIN_ID ||
+                u.permanentMemberId === 'GBBD-001000' ||
+                u.permanentMemberId === FIXED_SUPER_ADMIN_ID ||
+                u.email === 'khatibesdo@gmail.com'
+              ) {
+                return {
+                  ...u,
+                  id: FIXED_SUPER_ADMIN_ID,
+                  permanentMemberId: FIXED_SUPER_ADMIN_ID,
+                  primaryRole: 'super_admin' as UserRole,
+                  roles: ['super_admin' as UserRole],
+                  finalRole: 'super_admin'
+                };
+              }
+              const normPrimary = normalizeUserRole(u.primaryRole || u.roles?.[0]);
+              const normRoles = normalizeRoleList(u.roles, normPrimary);
               return {
                 ...u,
-                id: FIXED_SUPER_ADMIN_ID,
-                permanentMemberId: FIXED_SUPER_ADMIN_ID,
-                primaryRole: 'super_admin' as UserRole,
-                roles: ['super_admin' as UserRole, 'founder' as UserRole]
+                primaryRole: normPrimary,
+                roles: normRoles,
+                finalRole: normalizeUserRole(u.finalRole || normPrimary),
+                sponsorId: u.sponsorId === 'usr-super-admin-01' ? FIXED_SUPER_ADMIN_ID : u.sponsorId
               };
-            }
-            if (u.sponsorId === 'usr-super-admin-01') {
-              return {
-                ...u,
-                sponsorId: FIXED_SUPER_ADMIN_ID
-              };
-            }
-            return u;
-          });
-
-          // Remove duplicate binaryCompanyId AB-1000000002 if lingering on usr-network-07
-          parsed = parsed.map((u) =>
-            u.id === 'usr-network-07' && u.binaryCompanyId === 'AB-1000000002'
-              ? { ...u, binaryCompanyId: undefined }
-              : u
-          );
+            });
 
           // Merge with initialSeedUsers cleanly without creating duplicate company accounts
           const seedMap = new Map<string, UserProfile>();
@@ -297,6 +331,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 aponUniqueId: seed.aponUniqueId,
                 permanentMemberId: seed.permanentMemberId,
                 customerId: seed.customerId,
+                primaryRole: normalizeUserRole(seed.primaryRole),
+                roles: normalizeRoleList(seed.roles, seed.primaryRole),
                 password: existing.password || seed.password,
                 mustChangePassword:
                   typeof existing.mustChangePassword === 'boolean'
@@ -319,24 +355,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [currentUserId, setCurrentUserId] = useState<string>(() => {
     try {
+      const demoSet = new Set<string>(CONFIRMED_DEMO_USER_IDS as readonly string[]);
       const savedId = localStorage.getItem(STORAGE_CURRENT_USER_ID_KEY);
       if (savedId) {
+        if (demoSet.has(savedId)) {
+          localStorage.removeItem(STORAGE_CURRENT_USER_ID_KEY);
+          localStorage.removeItem(STORAGE_IS_LOGGED_IN_KEY);
+          localStorage.removeItem(STORAGE_ACTIVE_ROLE_KEY);
+          return '';
+        }
         if (savedId === 'usr-super-admin-01') return FIXED_SUPER_ADMIN_ID;
         return savedId;
       }
     } catch (e) {}
-    return FIXED_SUPER_ADMIN_ID;
+    return '';
   });
 
   const [activeRole, setActiveRoleState] = useState<UserRole>(() => {
     try {
+      const demoSet = new Set<string>(CONFIRMED_DEMO_USER_IDS as readonly string[]);
       const savedRole = localStorage.getItem(STORAGE_ACTIVE_ROLE_KEY) as UserRole | null;
       const savedId = localStorage.getItem(STORAGE_CURRENT_USER_ID_KEY);
       const savedLoggedIn = localStorage.getItem(STORAGE_IS_LOGGED_IN_KEY) === 'true';
 
-      // Super Admin protection: Never allow stale dealer/vendor role to hijack Super Admin dashboard
+      if (savedId && demoSet.has(savedId)) {
+        return 'customer';
+      }
       if (savedLoggedIn && (savedId === FIXED_SUPER_ADMIN_ID || savedId === 'usr-super-admin-01')) {
         return 'super_admin';
+      }
+      const hydratedUser = savedId
+        ? users.find((u) => u.id === savedId)
+        : undefined;
+      if (savedLoggedIn && hydratedUser) {
+        const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+        return resolveSessionActiveRole({
+          user: hydratedUser,
+          isLoggedIn: true,
+          storedActiveRole: savedRole,
+          pathname
+        });
       }
       if (savedRole) return normalizeUserRole(savedRole);
     } catch (e) {}
@@ -345,6 +403,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
     try {
+      const demoSet = new Set<string>(CONFIRMED_DEMO_USER_IDS as readonly string[]);
+      const savedId = localStorage.getItem(STORAGE_CURRENT_USER_ID_KEY);
+      if (savedId && demoSet.has(savedId)) return false;
       const savedLoggedIn = localStorage.getItem(STORAGE_IS_LOGGED_IN_KEY);
       if (savedLoggedIn !== null) return savedLoggedIn === 'true';
     } catch (e) {}
@@ -465,22 +526,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const allUsersRefreshInFlightRef = React.useRef<Promise<UserProfile[] | null> | null>(null);
 
   const mergeServerUserIntoList = React.useCallback((confirmedUser: UserProfile) => {
+    const normPrimary = normalizeUserRole(confirmedUser.primaryRole || confirmedUser.roles?.[0]);
+    const normRoles = normalizeRoleList(confirmedUser.roles, normPrimary);
+    const normalizedUser: UserProfile = {
+      ...confirmedUser,
+      primaryRole: normPrimary,
+      roles: normRoles,
+      finalRole: normalizeUserRole(confirmedUser.finalRole || normPrimary)
+    };
     setUsers((prev) => {
-      const targetIdLower = (confirmedUser.id || '').trim().toLowerCase();
-      const targetPermLower = (confirmedUser.permanentMemberId || '').trim().toLowerCase();
+      const targetIdLower = (normalizedUser.id || '').trim().toLowerCase();
+      const targetPermLower = (normalizedUser.permanentMemberId || '').trim().toLowerCase();
       const idx = prev.findIndex(
         (u) =>
           u.id.trim().toLowerCase() === targetIdLower ||
           (targetPermLower && (u.permanentMemberId || '').trim().toLowerCase() === targetPermLower)
       );
       if (idx === -1) {
-        return [confirmedUser, ...prev];
+        return [normalizedUser, ...prev];
       }
       const existing = prev[idx];
       const merged: UserProfile = {
         ...existing,
-        ...confirmedUser,
-        // Preserve local seed password hash for demo auth compatibility when server response omits hashes
+        ...normalizedUser,
         password: existing.password
       };
       const next = [...prev];
@@ -508,8 +576,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!res.ok) return null;
         const data = await res.json();
         if (data?.success && data?.user) {
-          mergeServerUserIntoList(data.user as UserProfile);
-          return data.user as UserProfile;
+          const refreshedUser = data.user as UserProfile;
+          mergeServerUserIntoList(refreshedUser);
+          if (currentUserIdRef.current === refreshedUser.id && isLoggedInRef.current) {
+            const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+            const reconciled = reconcileRoleAfterProfileSync({
+              user: refreshedUser,
+              currentActiveRole: activeRoleRef.current,
+              pathname
+            });
+            if (reconciled.nextRole !== activeRoleRef.current) {
+              setActiveRoleState(reconciled.nextRole);
+              try {
+                localStorage.setItem(STORAGE_ACTIVE_ROLE_KEY, reconciled.nextRole);
+              } catch {}
+            }
+            if (reconciled.targetPath && typeof window !== 'undefined' && window.location.pathname !== reconciled.targetPath) {
+              window.history.replaceState({}, document.title, reconciled.targetPath);
+              window.dispatchEvent(new Event('popstate'));
+            }
+          }
+          return refreshedUser;
         }
       } catch {
         // Non-fatal if server offline
@@ -533,29 +620,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const res = await fetch('/api/admin/active-users', {
           headers: {
             'x-user-id': cu.id,
-            'x-user-role': cu.primaryRole || activeRoleRef.current || 'super_admin'
+            'x-user-role': normalizeUserRole(cu.primaryRole || activeRoleRef.current || 'super_admin')
           }
         });
         if (!res.ok) return null;
         const payload = await res.json();
         if (payload?.success && Array.isArray(payload.data)) {
-          const serverUsers = payload.data as UserProfile[];
+          const serverUsers = (payload.data as UserProfile[]).map((su) => {
+            const normPrimary = normalizeUserRole(su.primaryRole || su.roles?.[0]);
+            const normRoles = normalizeRoleList(su.roles, normPrimary);
+            return {
+              ...su,
+              primaryRole: normPrimary,
+              roles: normRoles,
+              finalRole: normalizeUserRole(su.finalRole || normPrimary)
+            };
+          });
           setUsers((prev) => {
             const prevById = new Map(prev.map((u) => [u.id.toLowerCase(), u]));
-            const next = [...prev];
+            const next: UserProfile[] = [];
             for (const su of serverUsers) {
-              const idx = next.findIndex((u) => u.id.toLowerCase() === su.id.toLowerCase());
+              if (confirmedDemoIdSet.has(su.id)) continue;
               const existing = prevById.get(su.id.toLowerCase());
-              const merged: UserProfile = {
+              next.push({
                 ...(existing || ({} as UserProfile)),
                 ...su,
                 password: existing?.password
-              };
-              if (idx === -1) {
-                next.push(merged);
-              } else {
-                next[idx] = merged;
-              }
+              });
             }
             return next;
           });
@@ -571,13 +662,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     allUsersRefreshInFlightRef.current = reqPromise;
     return reqPromise;
-  }, []);
+  }, [confirmedDemoIdSet]);
 
   React.useEffect(() => {
     if (isLoggedIn && currentUserId && currentUserId !== 'guest') {
       void refreshCurrentUserProfile(currentUserId);
+      if (canAccessActiveUserList(currentUserRef.current)) {
+        void refreshAllUsersForSuperAdmin();
+      }
     }
-  }, [isLoggedIn, currentUserId, refreshCurrentUserProfile]);
+  }, [isLoggedIn, currentUserId, refreshCurrentUserProfile, refreshAllUsersForSuperAdmin]);
 
   const allowedRoles = React.useMemo(() => {
     return getAllowedDashboardRoles(currentUser);
@@ -669,11 +763,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const srvSummary = authData.summary;
           const mustChange = Boolean(authData.mustChangePassword ?? srvAcc.mustChangePassword);
           const resolvedUserId = srvAcc.userId || srvAcc.id;
+          const normSrvPrimary = normalizeUserRole(srvAcc.primaryRole || srvAcc.roles?.[0]);
+          const normSrvRoles = normalizeRoleList(srvAcc.roles, normSrvPrimary);
+          const isAdminOrGovernanceRole =
+            normSrvPrimary === 'managing_director' ||
+            normSrvPrimary === 'super_admin' ||
+            normSrvPrimary === 'divisional_admin' ||
+            normSrvPrimary === 'district_admin' ||
+            normSrvPrimary === 'upazila_admin' ||
+            normSrvPrimary === 'hr_officer' ||
+            normSrvPrimary === 'account_officer' ||
+            normSrvPrimary === 'customer_care';
           const isStaffAccount =
             srvAcc.roleGroup === 'rider' ||
             srvAcc.roleGroup === 'dealer' ||
-            srvAcc.primaryRole === 'delivery_rider' ||
-            srvAcc.primaryRole === 'dealer';
+            normSrvPrimary === 'delivery_rider' ||
+            normSrvPrimary === 'seller';
           const resolvedCompanyId = !isStaffAccount ? (srvAcc.companyId || srvAcc.customerId) : undefined;
           const resolvedBinaryCompanyId =
             srvAcc.binaryCompanyId ||
@@ -686,9 +791,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               : Number(srvAcc.tomokTokenBalance) || 0;
           const resolvedNetworkActive =
             !isStaffAccount &&
+            !isAdminOrGovernanceRole &&
             (srvSummary?.networkStatus
               ? srvSummary.networkStatus === 'active'
-              : srvAcc.primaryRole !== 'customer');
+              : normSrvPrimary === 'networker');
 
           let matchedServerUser = users.find(
             (u) =>
@@ -720,6 +826,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               longitude:
                 srvAcc.longitude ?? srvAcc.mandatoryAddress?.longitude ?? matchedServerUser.longitude,
               accountStatus: srvAcc.accountStatus || matchedServerUser.accountStatus,
+              primaryRole: normSrvPrimary,
+              roles: normSrvRoles,
+              finalRole: normalizeUserRole(srvAcc.finalRole || normSrvPrimary),
               mustChangePassword: mustChange,
               lastPasswordResetAt: srvAcc.lastPasswordResetAt || matchedServerUser.lastPasswordResetAt,
               customerId: resolvedCompanyId || matchedServerUser.customerId,
@@ -739,7 +848,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               placementLevel: srvAcc.placementLevel || matchedServerUser.placementLevel,
               registeredAt: srvAcc.registeredAt || matchedServerUser.registeredAt,
               tomokTokenBalance: isStaffAccount ? matchedServerUser.tomokTokenBalance : resolvedTokenBal,
-              isNetworkActive: isStaffAccount ? matchedServerUser.isNetworkActive : resolvedNetworkActive,
+              isNetworkActive: isStaffAccount
+                ? matchedServerUser.isNetworkActive
+                : isAdminOrGovernanceRole
+                ? Boolean(srvSummary?.networkStatus === 'active')
+                : resolvedNetworkActive,
               vehicleType: srvAcc.vehicleType ?? matchedServerUser.vehicleType,
               vehicleRegNumber: srvAcc.vehicleRegNumber ?? matchedServerUser.vehicleRegNumber,
               drivingLicenseNumber: srvAcc.drivingLicenseNumber ?? matchedServerUser.drivingLicenseNumber,
@@ -789,6 +902,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   vehicleRegNumber: srvAcc.vehicleRegNumber ?? fallbackSeed.vehicleRegNumber,
                   drivingLicenseNumber: srvAcc.drivingLicenseNumber ?? fallbackSeed.drivingLicenseNumber,
                   accountStatus: srvAcc.accountStatus || fallbackSeed.accountStatus,
+                  primaryRole: normSrvPrimary,
+                  roles: normSrvRoles,
+                  finalRole: normalizeUserRole(srvAcc.finalRole || normSrvPrimary),
+                  isNetworkActive: isAdminOrGovernanceRole
+                    ? Boolean(srvSummary?.networkStatus === 'active')
+                    : resolvedNetworkActive,
                   mustChangePassword: mustChange,
                   lastLogin: srvAcc.lastLogin || nowIso
                 }
@@ -818,8 +937,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   accountStatus: srvAcc.accountStatus || 'active',
                   verificationStatus: 'verified',
                   tomokTokenBalance: resolvedTokenBal,
-                  roles: srvAcc.roles || ['customer'],
-                  primaryRole: srvAcc.primaryRole || 'customer',
+                  roles: normSrvRoles,
+                  primaryRole: normSrvPrimary,
+                  finalRole: normSrvPrimary,
                   isNetworkActive: resolvedNetworkActive,
                   mustChangePassword: mustChange,
                   vehicleType: srvAcc.vehicleType,
@@ -1000,9 +1120,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const otpData = await otpRes.json();
         if (otpData?.authenticated && otpData?.account) {
           const srvAcc = otpData.account as UserProfile;
+          const normPrimary = normalizeUserRole(srvAcc.primaryRole || srvAcc.roles?.[0]);
+          const normRoles = normalizeRoleList(srvAcc.roles, normPrimary);
           const nowIso = new Date().toISOString();
           const confirmedUser: UserProfile = {
             ...srvAcc,
+            primaryRole: normPrimary,
+            roles: normRoles,
+            finalRole: normalizeUserRole(srvAcc.finalRole || normPrimary),
             lastLogin: nowIso,
             updatedAt: srvAcc.updatedAt || nowIso
           };
@@ -1425,15 +1550,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    // 7. Generate Role-specific Unique ID Number using UniqueIdService
-    const finalRole = UniqueIdService.normalizeToFinalRole(userData.role);
+    // 7. Enforce strictly the 10 approved roles & generate Role-specific Unique ID Number
+    const normalizedRegRole = normalizeUserRole(userData.role);
+    const finalRole = UniqueIdService.normalizeToFinalRole(normalizedRegRole);
     let resolvedBusinessType: BusinessType | undefined = undefined;
-    if (finalRole === 'vendor_dealer_shop') {
+    if (finalRole === 'seller') {
       const bInput = (userData.businessType || '').toLowerCase();
       resolvedBusinessType = bInput === 'vendor' ? 'Vendor' : bInput === 'shop' ? 'Shop' : 'Dealer';
     }
 
-    const newUserId = `usr-${userData.role.replace('_', '-')}-${Date.now().toString().slice(-4)}`;
+    const newUserId = `usr-${normalizedRegRole.replace('_', '-')}-${Date.now().toString().slice(-4)}`;
     const preAssignedAbId = (userData.preAssignedCustomerId || '').trim().toUpperCase();
     const permanentMemberId =
       preAssignedAbId ||
@@ -1443,7 +1569,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const rawPassword = (userData.password || '').trim() || normalizedMobile;
     const secureHashedPassword = hashPasswordSync(rawPassword);
 
-    // 8. Construct Mandatory Service Address
+    // 9. Construct Mandatory Service Address
     const mandatoryAddress: ServiceAddress = {
       id: `addr-${Date.now()}`,
       userId: newUserId,
@@ -1477,27 +1603,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedAt: new Date().toISOString()
     };
 
-    // User Roles assignment
-    const assignedRoles: UserRole[] =
-      userData.role === 'dealer'
-        ? ['dealer', 'vendor']
-        : userData.role === 'vendor'
-        ? ['vendor', 'dealer']
-        : userData.role === 'vendor_dealer_shop'
-        ? ['vendor_dealer_shop', 'dealer', 'vendor']
-        : userData.role === 'customer_networker'
-        ? ['customer_networker', 'customer']
-        : userData.role === 'operations_officer'
-        ? ['operations_officer', 'operations_partner']
-        : userData.role === 'rider'
-        ? ['rider', 'delivery_rider']
-        : userData.role === 'account_officer'
-        ? ['account_officer', 'finance']
-        : userData.role === 'hr'
-        ? ['hr']
-        : userData.role === 'admin'
-        ? ['admin']
-        : [userData.role];
+    const assignedRoles: UserRole[] = [normalizedRegRole];
 
     const newUser: UserProfile = {
       id: newUserId,
@@ -1517,7 +1623,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       verificationStatus: 'verified',
       tomokTokenBalance: 0, // Ledger-derived initial token balance = 0
       roles: assignedRoles,
-      primaryRole: userData.role,
+      primaryRole: normalizedRegRole,
       finalRole,
       businessType: resolvedBusinessType,
       permanentMemberId: permanentMemberId,
@@ -1561,6 +1667,62 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.error('Failed to save auth keys during registration', e);
       }
     }
+
+    // Persist newly registered user to backend store (background sync keeping immediate UI responsiveness)
+    void (async () => {
+      try {
+        const useAdminCreate = Boolean(
+          userData.preserveCurrentSession && canAccessActiveUserList(currentUserRef.current)
+        );
+        const endpoint = useAdminCreate ? '/api/admin/active-users' : '/api/auth/register';
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (useAdminCreate && currentUserRef.current) {
+          headers['x-user-id'] = currentUserRef.current.id;
+          headers['x-user-role'] = normalizeUserRole(currentUserRef.current.primaryRole);
+          headers['x-user-name'] = encodeURIComponent(currentUserRef.current.fullName || 'Super Admin');
+        }
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            fullName: trimmedName,
+            mobileNumber: normalizedMobile,
+            email: trimmedEmail,
+            password: rawPassword,
+            primaryRole: normalizedRegRole,
+            roles: assignedRoles,
+            mandatoryAddress,
+            shopName: userData.shopName,
+            businessType: resolvedBusinessType,
+            tradeLicenseNumber: userData.tradeLicenseNumber,
+            nationalId: userData.nationalId
+          })
+        });
+        const data = await resp.json().catch(() => null);
+        const serverUser = (data?.user || data?.data) as UserProfile | undefined;
+        if (resp.ok && data?.success && serverUser) {
+          const reconciled: UserProfile = {
+            ...newUser,
+            ...serverUser,
+            primaryRole: normalizeUserRole(serverUser.primaryRole || normalizedRegRole),
+            roles: normalizeRoleList(serverUser.roles, normalizedRegRole),
+            password: newUser.password
+          };
+          setUsers((prev) => [
+            reconciled,
+            ...prev.filter((u) => u.id !== newUser.id && u.id !== reconciled.id)
+          ]);
+          if (!userData.preserveCurrentSession && currentUserIdRef.current === newUser.id) {
+            setCurrentUserId(reconciled.id);
+            try {
+              localStorage.setItem(STORAGE_CURRENT_USER_ID_KEY, reconciled.id);
+            } catch {}
+          }
+        }
+      } catch {
+        // Non-fatal if server temporarily offline
+      }
+    })();
 
     addAuditLog(
       'REGISTER_USER',
@@ -1697,14 +1859,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     try {
-      const isDealerRole =
-        currentUser.primaryRole === 'dealer' ||
-        currentUser.primaryRole === 'vendor' ||
-        currentUser.primaryRole === 'vendor_dealer_shop' ||
-        currentUser.roles?.includes('dealer') ||
-        currentUser.roles?.includes('vendor');
-      const derivedDealerZone =
-        isDealerRole && (mergedAddr.upazila || mergedAddr.district)
+      const isSellerRole =
+        normalizeUserRole(currentUser.primaryRole) === 'seller' ||
+        (currentUser.roles || []).some((r) => normalizeUserRole(r) === 'seller');
+      const derivedSellerZone =
+        isSellerRole && (mergedAddr.upazila || mergedAddr.district)
           ? getZoneByUpazila(mergedAddr.upazila, mergedAddr.district, mergedAddr.division)
           : null;
 
@@ -1719,10 +1878,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify({
           targetUserId: currentUser.id,
           mandatoryAddress: mergedAddr,
-          ...(derivedDealerZone
+          ...(derivedSellerZone
             ? {
-                zoneId: derivedDealerZone.zone_id,
-                zoneName: `${derivedDealerZone.zone_name_bn} (${derivedDealerZone.zone_name})`
+                zoneId: derivedSellerZone.zone_id,
+                zoneName: `${derivedSellerZone.zone_name_bn} (${derivedSellerZone.zone_name})`
               }
             : {}),
           latitude: mergedAddr.latitude ?? currentUser.latitude,
@@ -1856,8 +2015,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         fullName: account.fullName,
         email: account.email,
         mobileNumber: account.mobileNumber,
-        primaryRole: account.primaryRole,
-        roles: account.roles,
+        primaryRole: normalizeUserRole(account.primaryRole),
+        roles: normalizeRoleList(account.roles, account.primaryRole),
         accountStatus: account.accountStatus,
         verificationStatus: (idx !== -1 ? prev[idx].verificationStatus : 'verified') || 'verified',
         languagePreference: 'bn',
@@ -1912,21 +2071,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { id, permanentMemberId, aponUniqueId, ...safeData } = updatedData;
 
     if (isImmutableSuperAdmin(userId) || userId === FIXED_SUPER_ADMIN_ID) {
-      safeData.roles = ['founder', 'super_admin'];
+      safeData.roles = ['super_admin'];
       safeData.primaryRole = 'super_admin';
       safeData.accountStatus = 'active';
+    } else if (safeData.primaryRole || safeData.roles) {
+      const normPrimary = normalizeUserRole(
+        safeData.primaryRole || (safeData.roles && safeData.roles[0]) || target?.primaryRole
+      );
+      safeData.primaryRole = normPrimary;
+      safeData.roles = normalizeRoleList(safeData.roles, normPrimary);
+      safeData.finalRole = normPrimary;
     }
 
     const currentAddr = target?.mandatoryAddress || {
       id: `addr-${userId}`,
       userId,
       title: 'Service Address',
-      division: 'ঢাকা',
-      district: 'ঢাকা',
-      upazila: 'ধানমন্ডি',
-      unionName: 'ধানমন্ডি আ/এ',
+      division: '',
+      district: '',
+      upazila: '',
+      unionName: '',
       area: '',
-      postalCode: '1209',
+      postalCode: '',
       isMandatoryServiceAddress: true,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -2006,7 +2172,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    const target = users.find((u) => u.id === userId);
+    const target = users.find((u) => u.id === userId || u.permanentMemberId === userId);
     if (!target) {
       return { success: false, message: 'ইউজার রেকর্ড খুঁজে পাওয়া যায়নি!' };
     }
@@ -2016,33 +2182,63 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const cleanPass = newPass.trim();
-    const hashedPassword = hashPasswordSync(cleanPass);
-    const nowIso = new Date().toISOString();
 
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === userId
-          ? {
-              ...u,
-              password: hashedPassword,
-              mustChangePassword: forceChangeOnNextLogin ?? false,
-              lastPasswordResetAt: nowIso,
-              updatedAt: nowIso
-            }
-          : u
-      )
-    );
+    try {
+      const res = await fetch(`/api/admin/active-users/${encodeURIComponent(target.id)}/reset-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': currentUser.id,
+          'x-user-role': normalizeUserRole(currentUser.primaryRole || activeRole || 'super_admin'),
+          'x-user-name': encodeURIComponent(currentUser.fullName || 'Super Admin')
+        },
+        body: JSON.stringify({
+          newPassword: cleanPass,
+          mustChangePassword: Boolean(forceChangeOnNextLogin)
+        })
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.success) {
+        return {
+          success: false,
+          message: payload?.message || `সার্ভার ত্রুটি (${res.status}): পাসওয়ার্ড রিসেট করা যায়নি।`
+        };
+      }
 
-    addAuditLog(
-      'SUPER_ADMIN_PASSWORD_RESET',
-      'Security_Credentials',
-      `Super Admin '${currentUser.fullName}' (${currentUser.permanentMemberId || currentUser.id}) securely reset password for user '${target.fullName}' (ID: ${target.permanentMemberId || target.id}, Role: ${target.primaryRole}). Must change on next login: ${forceChangeOnNextLogin ? 'Yes' : 'No'}.`
-    );
+      const hashedPassword = hashPasswordSync(cleanPass);
+      const nowIso = payload.passwordUpdatedAt || new Date().toISOString();
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === target.id
+            ? {
+                ...u,
+                password: hashedPassword,
+                mustChangePassword: forceChangeOnNextLogin ?? false,
+                lastPasswordResetAt: nowIso,
+                updatedAt: nowIso
+              }
+            : u
+        )
+      );
 
-    return {
-      success: true,
-      message: `ইউজার '${target.fullName}' (${target.permanentMemberId || target.id}) এর পাসওয়ার্ড নিরাপদে রিসেট ও ডাটাবেজে এনক্রিপ্ট করে সংরক্ষণ করা হয়েছে!`
-    };
+      addAuditLog(
+        'SUPER_ADMIN_PASSWORD_RESET',
+        'Security_Credentials',
+        `Super Admin '${currentUser.fullName}' (${currentUser.permanentMemberId || currentUser.id}) permanently reset password for user '${target.fullName}' (ID: ${target.permanentMemberId || target.id}, Role: ${target.primaryRole}).`
+      );
+
+      return {
+        success: true,
+        message:
+          payload.message ||
+          `ইউজার '${target.fullName}' (${target.permanentMemberId || target.id}) এর পাসওয়ার্ড স্থায়ীভাবে আপডেট করা হয়েছে!`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'নেটওয়ার্ক ত্রুটির কারণে পাসওয়ার্ড রিসেট ব্যর্থ হয়েছে।'
+      };
+    }
   };
 
   const resetUserAccountBySuperAdmin = (
@@ -2109,12 +2305,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  const updateUserStatusByAdmin = (
+  const updateUserStatusByAdmin = async (
     userId: string,
     newStatus: AccountStatus,
     reason?: string
-  ) => {
-    // API/Context level security verification: Only Super Admin allowed
+  ): Promise<{ success: boolean; message: string }> => {
     if (!canAccessActiveUserList(currentUser)) {
       addAuditLog(
         'UNAUTHORIZED_ADMIN_STATUS_CHANGE_ATTEMPT',
@@ -2132,59 +2327,58 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, message: 'ইউজার রেকর্ড খুঁজে পাওয়া যায়নি!' };
     }
 
-    // Protect immutable Super Admin and last active Super Admin from disabling
-    if (
-      isImmutableSuperAdmin(target) ||
-      target.id === FIXED_SUPER_ADMIN_ID ||
-      target.primaryRole === 'super_admin' ||
-      (target.roles || []).includes('super_admin')
-    ) {
-      const activeSuperAdmins = users.filter(
-        (u) =>
-          (u.primaryRole === 'super_admin' || (u.roles || []).includes('super_admin')) &&
-          u.accountStatus === 'active'
-      );
-      if (newStatus !== 'active' && activeSuperAdmins.length <= 1) {
-        return {
-          success: false,
-          message: `সিস্টেমের একমাত্র সক্রিয় সুপার এডমিন ('${FIXED_SUPER_ADMIN_ID}') অপরিবর্তনীয় ও সুরক্ষিত। এর অ্যাক্সেস ডিঅ্যাক্টিভেট বা সাসপেন্ড করা যাবে না!`
-        };
-      }
-      if (newStatus !== 'active' && (isImmutableSuperAdmin(target) || target.id === FIXED_SUPER_ADMIN_ID)) {
-        return {
-          success: false,
-          message: `সুপার এডমিন আইডি '${FIXED_SUPER_ADMIN_ID}' অপরিবর্তনীয় ও সুরক্ষিত। এর সর্বোচ্চ অ্যাক্সেস ডিঅ্যাক্টিভেট বা সাসপেন্ড করা অসম্ভব!`
-        };
-      }
-    }
-
     const prevStatus = target.accountStatus;
 
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === userId
-          ? {
-              ...u,
-              accountStatus: newStatus,
-              updatedAt: new Date().toISOString()
-            }
-          : u
-      )
-    );
+    try {
+      const res = await fetch(`/api/admin/active-users/${encodeURIComponent(userId)}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': currentUser.id,
+          'x-user-role': normalizeUserRole(currentUser.primaryRole || activeRole || 'super_admin'),
+          'x-user-name': encodeURIComponent(currentUser.fullName || 'Super Admin')
+        },
+        body: JSON.stringify({ accountStatus: newStatus, reason })
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.success) {
+        return {
+          success: false,
+          message: payload?.message || `সার্ভার ত্রুটি (${res.status}): স্ট্যাটাস পরিবর্তন করা যায়নি।`
+        };
+      }
 
-    addAuditLog(
-      'SUPER_ADMIN_STATUS_CHANGE',
-      'Users',
-      `Super Admin changed status for ${target.fullName} (${userId}) from '${prevStatus}' to '${newStatus}'. Reason: ${reason || 'N/A'}`
-    );
+      if (payload.user) {
+        mergeServerUserIntoList(payload.user as UserProfile);
+      } else {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === userId ? { ...u, accountStatus: newStatus, updatedAt: new Date().toISOString() } : u
+          )
+        );
+      }
 
-    return {
-      success: true,
-      message: `ইউজার '${target.fullName}' এর অ্যাকাউন্ট স্ট্যাটাস '${prevStatus}' থেকে '${newStatus}' এ পরিবর্তন করা হয়েছে!`
-    };
+      addAuditLog(
+        'SUPER_ADMIN_STATUS_CHANGE',
+        'Users',
+        `Super Admin changed status for ${target.fullName} (${userId}) from '${prevStatus}' to '${newStatus}'. Reason: ${reason || 'N/A'}`
+      );
+
+      return {
+        success: true,
+        message:
+          payload.message ||
+          `ইউজার '${target.fullName}' এর অ্যাকাউন্ট স্ট্যাটাস '${prevStatus}' থেকে '${newStatus}' এ পরিবর্তন করা হয়েছে!`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'নেটওয়ার্ক ত্রুটির কারণে স্ট্যাটাস আপডেট ব্যর্থ হয়েছে।'
+      };
+    }
   };
 
-  const deleteUserByAdmin = (userId: string): { success: boolean; message: string } => {
+  const deleteUserByAdmin = async (userId: string): Promise<{ success: boolean; message: string }> => {
     if (!canAccessActiveUserList(currentUser)) {
       return {
         success: false,
@@ -2204,32 +2398,195 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, message: 'ইউজার রেকর্ড পাওয়া যায়নি!' };
     }
 
-    // Permanent ID Rule: Deleted users must NEVER release their old ID.
-    const deletedUniqueId = target.aponUniqueId || target.permanentMemberId;
-    if (deletedUniqueId) {
-      UniqueIdService.recordAccountDeletion(deletedUniqueId, target.id);
+    try {
+      const res = await fetch(`/api/admin/active-users/${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+        headers: {
+          'x-user-id': currentUser.id,
+          'x-user-role': normalizeUserRole(currentUser.primaryRole || activeRole || 'super_admin'),
+          'x-user-name': encodeURIComponent(currentUser.fullName || 'Super Admin')
+        }
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.success) {
+        return {
+          success: false,
+          message: payload?.message || `সার্ভার ত্রুটি (${res.status}): অ্যাকাউন্ট ডিলিট করা যায়নি।`
+        };
+      }
+
+      const deletedUniqueId = target.aponUniqueId || target.permanentMemberId;
+      if (deletedUniqueId) {
+        UniqueIdService.recordAccountDeletion(deletedUniqueId, target.id);
+      }
+
+      setUsers((prev) => {
+        const nextUsers = prev.filter((u) => u.id !== userId);
+        try {
+          localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(nextUsers));
+        } catch (e) {
+          console.error('Failed to update users storage on delete', e);
+        }
+        return nextUsers;
+      });
+
+      addAuditLog(
+        'SUPER_ADMIN_DELETE_USER',
+        'Users',
+        `Super Admin deleted user: ${target.fullName} (ID: ${userId}, Permanent ID: ${target.permanentMemberId || 'N/A'}, Role: ${target.primaryRole})`
+      );
+
+      return {
+        success: true,
+        message: payload.message || `ইউজার '${target.fullName}' এর অ্যাকাউন্ট ও রেকর্ড স্থায়ীভাবে মুছে ফেলা হয়েছে!`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'নেটওয়ার্ক ত্রুটির কারণে অ্যাকাউন্ট ডিলিট ব্যর্থ হয়েছে।'
+      };
+    }
+  };
+
+  const createUserBySuperAdmin = async (userData: {
+    fullName: string;
+    email?: string;
+    mobileNumber: string;
+    password?: string;
+    primaryRole: UserRole;
+    roles?: UserRole[];
+    mandatoryAddress?: Partial<ServiceAddress>;
+    divisionId?: string;
+    districtId?: string;
+    upazilaId?: string;
+    zoneId?: string;
+    zoneName?: string;
+    territoryAssignment?: TerritoryAssignment | null;
+    shopName?: string;
+    businessType?: BusinessType;
+    nationalId?: string;
+    dateOfBirth?: string;
+    gender?: string;
+  }): Promise<{ success: boolean; message: string; user?: UserProfile }> => {
+    if (!canAccessActiveUserList(currentUser)) {
+      return { success: false, message: '403 Forbidden: Only Super Admin can create users.' };
+    }
+    if (!isApprovedRole(userData.primaryRole)) {
+      return { success: false, message: 'অনুমোদিত ১২টি রোলের মধ্যে একটি সঠিক রোল নির্বাচন করুন।' };
     }
 
-    setUsers((prev) => {
-      const nextUsers = prev.filter((u) => u.id !== userId);
-      try {
-        localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(nextUsers));
-      } catch (e) {
-        console.error('Failed to update users storage on delete', e);
+    try {
+      const res = await fetch('/api/admin/active-users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': currentUser.id,
+          'x-user-role': normalizeUserRole(currentUser.primaryRole || activeRole || 'super_admin'),
+          'x-user-name': encodeURIComponent(currentUser.fullName || 'Super Admin')
+        },
+        body: JSON.stringify({
+          ...userData,
+          roles:
+            Array.isArray(userData.roles) && userData.roles.length > 0
+              ? normalizeRoleList(userData.roles, userData.primaryRole)
+              : [userData.primaryRole]
+        })
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.success) {
+        return {
+          success: false,
+          message: payload?.message || `সার্ভার ত্রুটি (${res.status}): নতুন ইউজার তৈরি করা যায়নি।`
+        };
       }
-      return nextUsers;
-    });
+      const createdUser = (payload.data || payload.user) as UserProfile;
+      if (createdUser) {
+        mergeServerUserIntoList(createdUser);
+      }
+      addAuditLog(
+        'SUPER_ADMIN_CREATE_USER',
+        'Users',
+        `Super Admin created registered user '${createdUser?.fullName || userData.fullName}' as ${userData.primaryRole}`
+      );
+      return {
+        success: true,
+        message: payload.message || 'নতুন ইউজার সফলভাবে তৈরি ও ডাটাবেজে সংরক্ষিত হয়েছে!',
+        user: createdUser
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'নেটওয়ার্ক ত্রুটির কারণে ইউজার তৈরি করা যায়নি।'
+      };
+    }
+  };
 
-    addAuditLog(
-      'SUPER_ADMIN_DELETE_USER',
-      'Users',
-      `Super Admin deleted user: ${target.fullName} (ID: ${userId}, Permanent ID: ${target.permanentMemberId || 'N/A'}, Unique ID: ${target.aponUniqueId || 'N/A'}, Role: ${target.primaryRole})`
-    );
+  const cleanupConfirmedDemoUsers = async (
+    dryRun = false
+  ): Promise<{ success: boolean; removedUserIds: string[]; removedCount: number; message: string }> => {
+    if (!canAccessActiveUserList(currentUser)) {
+      return {
+        success: false,
+        removedUserIds: [],
+        removedCount: 0,
+        message: '403 Forbidden: Only Super Admin can audit and clean demo accounts.'
+      };
+    }
+    try {
+      const res = await fetch('/api/admin/cleanup-fake-users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': currentUser.id,
+          'x-user-role': normalizeUserRole(currentUser.primaryRole || activeRole || 'super_admin'),
+          'x-user-name': encodeURIComponent(currentUser.fullName || 'Super Admin')
+        },
+        body: JSON.stringify({ dryRun })
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.success) {
+        return {
+          success: false,
+          removedUserIds: [],
+          removedCount: 0,
+          message: payload?.message || 'ডেমো অ্যাকাউন্ট অডিট/অপসারণ ব্যর্থ হয়েছে।'
+        };
+      }
 
-    return {
-      success: true,
-      message: `ইউজার '${target.fullName}' এর অ্যাকাউন্ট ও রেকর্ড স্থায়ীভাবে মুছে ফেলা হয়েছে!`
-    };
+      if (!dryRun) {
+        const removedSet = new Set<string>([
+          ...(payload.removedUserIds || []),
+          ...(CONFIRMED_DEMO_USER_IDS as readonly string[])
+        ]);
+        setUsers((prev) => {
+          const filtered = prev.filter((u) => !removedSet.has(u.id));
+          try {
+            localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(filtered));
+          } catch {}
+          return filtered;
+        });
+        await refreshAllUsersForSuperAdmin();
+        addAuditLog(
+          'SUPER_ADMIN_DEMO_CLEANUP',
+          'Users',
+          `Cleaned ${payload.removedCount || 0} confirmed demo/seed accounts safely.`
+        );
+      }
+
+      return {
+        success: true,
+        removedUserIds: payload.removedUserIds || [],
+        removedCount: Number(payload.removedCount || 0),
+        message: payload.message || 'ডেমো অ্যাকাউন্ট যাচাই ও পরিষ্কার সম্পন্ন হয়েছে।'
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        removedUserIds: [],
+        removedCount: 0,
+        message: err?.message || 'নেটওয়ার্ক ত্রুটির কারণে ডেমো ক্লিনআপ ব্যর্থ হয়েছে।'
+      };
+    }
   };
 
   const rollbackUserRegistration = (userId: string): void => {
@@ -2259,46 +2616,69 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    const sa = users.find((u) => isImmutableSuperAdmin(u.id) || u.id === FIXED_SUPER_ADMIN_ID);
-    if (!sa) {
-      return { success: false, message: 'সুপার এডমিন অ্যাকাউন্ট লোড করা যায়নি!' };
+    if (!currentPass || !currentPass.trim()) {
+      return { success: false, message: 'বর্তমান পাসওয়ার্ডটি লিখুন।' };
     }
-
-    if (sa.password) {
-      const isCorrect = verifyPasswordSync(currentPass, sa.password);
-      if (!isCorrect && currentPass !== 'Admin@2026') {
-        return { success: false, message: 'বর্তমান পাসওয়ার্ডটি সঠিক নয়!' };
-      }
-    }
-
     if (!newPass || newPass.trim().length < 6) {
       return { success: false, message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!' };
     }
 
-    const newHashed = hashPasswordSync(newPass.trim());
+    try {
+      const res = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': currentUser.id || FIXED_SUPER_ADMIN_ID,
+          'x-user-role': normalizeUserRole(currentUser.primaryRole || activeRole || 'super_admin'),
+          'x-user-name': encodeURIComponent(currentUser.fullName || 'Super Admin')
+        },
+        body: JSON.stringify({
+          currentPassword: currentPass.trim(),
+          newPassword: newPass.trim(),
+          targetUserId: FIXED_SUPER_ADMIN_ID
+        })
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.success) {
+        return {
+          success: false,
+          message: payload?.message || 'সুপার এডমিন পাসওয়ার্ড পরিবর্তন ব্যর্থ হয়েছে।'
+        };
+      }
 
-    setUsers((prev) =>
-      prev.map((u) =>
-        isImmutableSuperAdmin(u.id) || u.id === FIXED_SUPER_ADMIN_ID
-          ? {
-              ...u,
-              password: newHashed,
-              updatedAt: new Date().toISOString()
-            }
-          : u
-      )
-    );
+      const newHashed = hashPasswordSync(newPass.trim());
+      const nowIso = new Date().toISOString();
+      setUsers((prev) =>
+        prev.map((u) =>
+          isImmutableSuperAdmin(u.id) || u.id === FIXED_SUPER_ADMIN_ID
+            ? {
+                ...u,
+                password: newHashed,
+                lastPasswordResetAt: nowIso,
+                updatedAt: nowIso
+              }
+            : u
+        )
+      );
 
-    addAuditLog(
-      'SUPER_ADMIN_PASSWORD_CHANGED',
-      'Security_Credentials',
-      `Super Admin (${FIXED_SUPER_ADMIN_ID}) credentials updated securely with salted SHA-256 hash in database.`
-    );
+      addAuditLog(
+        'SUPER_ADMIN_PASSWORD_CHANGED',
+        'Security_Credentials',
+        `Super Admin (${FIXED_SUPER_ADMIN_ID}) credentials updated permanently with salted scrypt hash on server.`
+      );
 
-    return {
-      success: true,
-      message: `সুপার এডমিন আইডি '${FIXED_SUPER_ADMIN_ID}' এর পাসওয়ার্ড নিরাপদে পরিবর্তন করা হয়েছে!`
-    };
+      return {
+        success: true,
+        message:
+          payload.message ||
+          `সুপার এডমিন আইডি '${FIXED_SUPER_ADMIN_ID}' এর পাসওয়ার্ড স্থায়ীভাবে পরিবর্তন করা হয়েছে!`
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'নেটওয়ার্ক ত্রুটির কারণে পাসওয়ার্ড পরিবর্তন ব্যর্থ হয়েছে।'
+      };
+    }
   };
 
   const changeOwnPassword = async (
@@ -2319,10 +2699,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (cleanNew.length < 6) {
       return { success: false, message: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে!' };
     }
-    if (cleanNew === defaultInitial) {
+    if (cleanNew === defaultInitial && currentUser.mustChangePassword) {
       return {
         success: false,
-        message: 'নিরাপত্তার স্বার্থে ডিফল্ট পাসওয়ার্ড (12345678) পুনরায় ব্যবহার করা যাবে না! নতুন একটি শক্তিশালী পাসওয়ার্ড দিন।'
+        message: 'নিরাপত্তার স্বার্থে ডিফল্ট পাসওয়ার্ড পুনরায় ব্যবহার করা যাবে না! নতুন একটি শক্তিশালী পাসওয়ার্ড দিন।'
       };
     }
     if (cleanNew === cleanCurrent) {
@@ -2332,52 +2712,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    // If company account in AB-1000000001..007 range OR managed Rider/Dealer account, verify & persist via server API
-    const companyIdentifier =
-      currentUser.binaryCompanyId || currentUser.username || currentUser.id;
-    const isSeedCompanyAccount =
-      /^AB-100000000[1-7]$/i.test(companyIdentifier) ||
-      ['usr-company-root', 'usr-leader-001', 'usr-leader-002', 'usr-member-003', 'usr-member-004', 'usr-member-005', 'usr-member-006'].includes(currentUser.id);
-    const isStaffManagedAccount =
-      currentUser.primaryRole === 'delivery_rider' ||
-      currentUser.primaryRole === 'rider' ||
-      currentUser.primaryRole === 'delivery_man' ||
-      currentUser.primaryRole === 'dealer' ||
-      currentUser.primaryRole === 'vendor_dealer_shop' ||
-      currentUser.primaryRole === 'vendor' ||
-      (currentUser.roles || []).some((r) =>
-        ['delivery_rider', 'rider', 'delivery_man', 'dealer', 'vendor_dealer_shop', 'vendor'].includes(r)
-      );
+    // Verify & persist permanently across ALL 4 stores (company, staff, customer, general)
+    const identifierOrUserId =
+      currentUser.binaryCompanyId ||
+      currentUser.customerId ||
+      currentUser.id ||
+      currentUser.username ||
+      currentUser.permanentMemberId;
 
-    if (isSeedCompanyAccount || isStaffManagedAccount) {
-      try {
-        const res = await fetch('/api/auth/change-password', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            identifierOrUserId: isStaffManagedAccount ? (currentUser.id || currentUser.username) : companyIdentifier,
-            currentPassword: cleanCurrent,
-            newPassword: cleanNew
-          })
-        });
-        const data = await res.json();
-        if (!res.ok || !data?.success) {
-          return {
-            success: false,
-            message: data?.message || 'পাসওয়ার্ড পরিবর্তন ব্যর্থ হয়েছে।'
-          };
-        }
-      } catch (err: any) {
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': currentUser.id,
+          'x-user-role': normalizeUserRole(currentUser.primaryRole || activeRole || 'customer')
+        },
+        body: JSON.stringify({
+          identifierOrUserId,
+          currentPassword: cleanCurrent,
+          newPassword: cleanNew
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
         return {
           success: false,
-          message: err?.message || 'সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে।'
+          message: data?.message || 'বর্তমান পাসওয়ার্ড সঠিক নয় অথবা পাসওয়ার্ড পরিবর্তন ব্যর্থ হয়েছে।'
         };
       }
-    } else if (currentUser.password) {
-      const ok = verifyPasswordSync(cleanCurrent, currentUser.password);
-      if (!ok) {
-        return { success: false, message: 'বর্তমান পাসওয়ার্ডটি সঠিক নয়!' };
-      }
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে।'
+      };
     }
 
     const newHashed = hashPasswordSync(cleanNew);
@@ -2404,10 +2772,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     addAuditLog(
       'USER_PASSWORD_CHANGED',
       'Security_Credentials',
-      `User '${currentUser.fullName}' (${currentUser.binaryCompanyId || currentUser.permanentMemberId || currentUser.id}) completed mandatory password update securely.`
+      `User '${currentUser.fullName}' (${currentUser.binaryCompanyId || currentUser.permanentMemberId || currentUser.id}) completed permanent password update.`
     );
 
-    if (typeof window !== 'undefined') {
+    if (currentUser.mustChangePassword && typeof window !== 'undefined') {
       const targetRole = resolveUserHighestRole(currentUser.roles, currentUser.primaryRole, currentUser.id);
       const targetPath = getDashboardPathForRole(targetRole);
       window.history.pushState({}, '', targetPath);
@@ -2416,7 +2784,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return {
       success: true,
-      message: 'পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে! এখন আপনি ড্যাশবোর্ড ব্যবহার করতে পারবেন।'
+      message: 'পাসওয়ার্ড সফলভাবে স্থায়ীভাবে পরিবর্তন ও সংরক্ষণ করা হয়েছে!'
     };
   };
 
@@ -2535,7 +2903,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       fullName: riderData.fullName,
       email: riderData.email || `rider-${Date.now()}@aponbazar.com`,
       mobileNumber: riderData.mobileNumber,
-      profilePhotoUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=300',
+      profilePhotoUrl: '',
       accountStatus: 'active',
       verificationStatus: 'verified',
       tomokTokenBalance: 0,
@@ -2617,12 +2985,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       // Division Filter
-      if (division !== 'all' && u.mandatoryAddress?.division !== division) {
-        return false;
+      if (division !== 'all') {
+        const divRec = findBDDivisionByIdOrName(division);
+        const targetDivId = divRec?.id || division;
+        const matchesDivision =
+          u.divisionId === targetDivId ||
+          u.territoryAssignment?.divisionId === targetDivId ||
+          u.mandatoryAddress?.divisionId === targetDivId ||
+          u.mandatoryAddress?.division === division ||
+          (divRec &&
+            (u.mandatoryAddress?.division === divRec.nameBn ||
+              u.mandatoryAddress?.division === divRec.nameEn ||
+              u.territoryAssignment?.divisionName === divRec.nameBn));
+        if (!matchesDivision) {
+          return false;
+        }
       }
 
       // District Filter
-      if (district !== 'all' && u.mandatoryAddress?.district !== district) {
+      if (district !== 'all' && u.mandatoryAddress?.district !== district && u.districtId !== district && u.territoryAssignment?.districtId !== district) {
         return false;
       }
 
@@ -2654,10 +3035,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const matchEmail = Boolean(u.email && u.email.toLowerCase().includes(q));
         const matchShop = Boolean(u.shopName && u.shopName.toLowerCase().includes(q));
         const matchAddr = Boolean(
-          u.mandatoryAddress &&
-          `${u.mandatoryAddress.division || ''} ${u.mandatoryAddress.district || ''} ${u.mandatoryAddress.upazila || ''} ${u.mandatoryAddress.unionName || ''} ${u.mandatoryAddress.area || ''}`
-            .toLowerCase()
-            .includes(q)
+          (u.mandatoryAddress &&
+            `${u.mandatoryAddress.division || ''} ${u.mandatoryAddress.district || ''} ${u.mandatoryAddress.upazila || ''} ${u.mandatoryAddress.unionName || ''} ${u.mandatoryAddress.area || ''}`
+              .toLowerCase()
+              .includes(q)) ||
+          (u.territoryAssignment &&
+            `${u.territoryAssignment.divisionName || ''} ${u.territoryAssignment.districtName || ''} ${u.territoryAssignment.upazilaName || ''} ${u.territoryAssignment.zoneName || ''}`
+              .toLowerCase()
+              .includes(q))
         );
 
         return matchId || matchName || matchMobile || matchEmail || matchShop || matchAddr;
@@ -2753,6 +3138,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         changeSuperAdminPassword,
         changeOwnPassword,
         deleteUserByAdmin,
+        createUserBySuperAdmin,
+        cleanupConfirmedDemoUsers,
         rollbackUserRegistration,
         adjustUserWalletByAdmin,
         registerUser,

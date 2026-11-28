@@ -656,7 +656,7 @@ export const StaffCredentialManager: React.FC<StaffCredentialManagerProps> = ({ 
                       Permanent ID: {acc.permanentMemberId || acc.id}
                     </span>
                     <span
-                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border ${
                         isActive
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                           : 'bg-rose-50 text-rose-700 border-rose-200'
@@ -665,7 +665,7 @@ export const StaffCredentialManager: React.FC<StaffCredentialManagerProps> = ({ 
                       {isActive ? 'সক্রিয় (Active)' : 'নিষ্ক্রিয় (Deactivated)'}
                     </span>
                     {acc.mustChangePassword && (
-                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
                         পরবর্তী লগইনে পাসওয়ার্ড পরিবর্তন বাধ্যতামূলক
                       </span>
                     )}
@@ -675,7 +675,7 @@ export const StaffCredentialManager: React.FC<StaffCredentialManagerProps> = ({ 
                     <h3 className="text-sm font-black text-neutral-900">{acc.fullName}</h3>
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-600 mt-1">
                       <span>ইমেইল: <strong className="font-mono text-neutral-800">{acc.email || 'সেট করা নেই'}</strong></span>
-                      <span>মোবাইল: <strong className="font-mono text-neutral-800">{acc.mobileNumber}</strong></span>
+                      <span>মোবাইল: <strong className="font-mono tabular-nums text-neutral-800">{acc.mobileNumber}</strong></span>
                       {isRider ? (
                         <>
                           {acc.vehicleType && <span>যানবাহন: <strong>{acc.vehicleType}</strong></span>}
@@ -703,7 +703,7 @@ export const StaffCredentialManager: React.FC<StaffCredentialManagerProps> = ({ 
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-neutral-500">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] tabular-nums text-neutral-500">
                     <span>তৈরি: {new Date(acc.createdAt).toLocaleDateString('bn-BD')}</span>
                     <span>সর্বশেষ লগইন: {acc.lastLogin ? new Date(acc.lastLogin).toLocaleString('bn-BD') : 'এখনো লগইন করেনি'}</span>
                     {acc.lastPasswordResetAt && (

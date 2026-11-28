@@ -44,19 +44,25 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { SmsOrderMessage, SmsIntentType, SmsMessageStatus, SmsAiTone } from '../../types';
+import { SmsOrderMessage, SmsIntentType, SmsMessageStatus, SmsAiTone, UserRole } from '../../types';
+import { normalizeUserRole } from '../../lib/rbac';
 
 interface Props {
-  role?: 'super_admin' | 'admin' | 'operations_partner' | 'customer';
+  role?: UserRole | string;
   title?: string;
-  regionalFilter?: string; // e.g. 'রাজশাহী' for OP Partner
+  regionalFilter?: string; // e.g. 'রাজশাহী' for Upazila Admin
 }
 
 export const SmsOrderManagementHub: React.FC<Props> = ({
-  role = 'admin',
+  role = 'district_admin',
   title,
   regionalFilter
 }) => {
+  const normalizedRole = normalizeUserRole(role);
+  const isGlobalSmsAdmin =
+    normalizedRole === 'super_admin' ||
+    normalizedRole === 'divisional_admin' ||
+    normalizedRole === 'district_admin';
   const {
     smsOrderMessages,
     smsGatewayConfig,
@@ -168,8 +174,8 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
   // Filter messages based on role & search
   const filteredMessages = useMemo(() => {
     return smsOrderMessages.filter((msg) => {
-      // Regional filter for Operations Partner
-      if (role === 'operations_partner' && regionalFilter) {
+      // Regional filter for Upazila Admin / Operational Officer
+      if (normalizedRole === 'upazila_admin' && regionalFilter) {
         const raw = (msg.rawText + ' ' + (msg.assignedOpPartnerName || '') + ' ' + (msg.parsedAddress.division || '') + ' ' + (msg.parsedAddress.district || '')).toLowerCase();
         if (!raw.includes(regionalFilter.toLowerCase())) {
           return false;
@@ -293,15 +299,15 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
               <h2 className="text-lg md:text-xl font-bold text-neutral-900 dark:text-white">
                 {title || 'SMS Product Order System & 24/7 AI Auto-Reply Hub'}
               </h2>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                 24/7 Live AI Active
               </span>
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-              {role === 'super_admin'
+              {normalizedRole === 'super_admin'
                 ? 'Super Admin মাস্টার কমান্ড: SMS গেটওয়ে, জেমিনি AI অর্ডার পার্সিং, অটো-কনভার্সন ও রোল-ওয়াইজ কনফিগারেশন'
-                : role === 'operations_partner'
+                : normalizedRole === 'upazila_admin'
                 ? `আঞ্চলিক হাব (${regionalFilter || 'সকল'}) SMS অর্ডার ব্যবস্থাপনা, অটো-ডিলার রাউটিং ও লোকাল ডেলিভারি অ্যাসাইনমেন্ট`
                 : 'অ্যাডমিন ড্যাশবোর্ড: ইনকামিং SMS অর্ডার অডিট, ২৪/৭ AI অটো-রিপ্লাই ও কাস্টমার মেসেজ ট্র্যাকিং'}
             </p>
@@ -336,7 +342,7 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
             <span>লাইভ SMS সিমুলেটর</span>
           </button>
 
-          {(role === 'super_admin' || role === 'admin') && (
+          {isGlobalSmsAdmin && (
             <button
               id="tab-sms-settings"
               onClick={() => setActiveTab('gateway_settings')}
@@ -351,7 +357,7 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
             </button>
           )}
 
-          {role === 'super_admin' && (
+          {normalizedRole === 'super_admin' && (
             <button
               id="tab-sms-prompts"
               onClick={() => setActiveTab('ai_prompts')}
@@ -496,18 +502,18 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
 
                           {/* Status Badge */}
                           {isConverted ? (
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 flex items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 flex items-center gap-1 tabular-nums">
                               <CheckCircle2 className="w-3 h-3" />
                               অর্ডার সম্পন্ন: #{msg.convertedOrderId}
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 flex items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 flex items-center gap-1">
                               <Sparkles className="w-3 h-3" />
                               AI পার্সড (অপেক্ষমাণ)
                             </span>
                           )}
 
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-neutral-100 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-neutral-100 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
                             ইনটেন্ট: {msg.parsedIntent === 'place_order' ? 'অর্ডার' : msg.parsedIntent === 'check_status' ? 'স্ট্যাটাস' : 'ইনকোয়ারি'}
                           </span>
                         </div>
@@ -595,7 +601,7 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
                           <RefreshCw className="w-3.5 h-3.5" />
                         </button>
 
-                        {(role === 'super_admin' || role === 'admin') && (
+                        {isGlobalSmsAdmin && (
                           <button
                             id={`btn-delete-sms-${msg.id}`}
                             onClick={() => deleteSmsOrderMessage(msg.id)}
@@ -784,7 +790,7 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
       )}
 
       {/* TAB CONTENT 3: GATEWAY & AI SETTINGS */}
-      {activeTab === 'gateway_settings' && (role === 'super_admin' || role === 'admin') && (
+      {activeTab === 'gateway_settings' && isGlobalSmsAdmin && (
         <div className="p-4 md:p-6 space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {/* Gateway Config */}
@@ -916,7 +922,7 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               {isGatewayDirty ? (
                 <span className="flex items-center gap-1.5 text-xs font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800">
-                  <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
                   অসংরক্ষিত পরিবর্তন রয়েছে (Unsaved Changes)
                 </span>
               ) : (
@@ -970,7 +976,7 @@ export const SmsOrderManagementHub: React.FC<Props> = ({
       )}
 
       {/* TAB CONTENT 4: AI PROMPTS (SUPER ADMIN ONLY) */}
-      {activeTab === 'ai_prompts' && role === 'super_admin' && (
+      {activeTab === 'ai_prompts' && normalizedRole === 'super_admin' && (
         <div className="p-4 md:p-6 space-y-4">
           <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 bg-neutral-50/50 dark:bg-neutral-900/50 space-y-3">
             <div className="flex items-center justify-between">

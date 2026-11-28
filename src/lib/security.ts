@@ -246,14 +246,15 @@ export function generateRoleUniqueId(role: UserRole | string, existingUsers: Use
 }
 
 /**
- * Normalize role checking:
- * 'dealer' and 'vendor' are treated as the same business role
- * 'super_admin' and 'admin' are treated as admin tier
+ * Normalize role checking against the 12 approved canonical roles
  */
-export function normalizeRoleTier(role: UserRole): string {
-  if (role === 'dealer' || role === 'vendor') return 'dealer';
-  if (role === 'admin' || role === 'super_admin') return 'admin';
-  return role;
+export function normalizeRoleTier(role: UserRole | string): string {
+  const clean = String(role || '').toLowerCase().trim();
+  if (clean === 'seller' || clean === 'dealer' || clean === 'vendor' || clean === 'vendor_dealer_shop') return 'seller';
+  if (clean === 'managing_director' || clean === 'md') return 'managing_director';
+  if (clean === 'super_admin' || clean === 'founder') return 'super_admin';
+  if (clean === 'divisional_admin' || clean === 'district_admin' || clean === 'admin') return 'admin';
+  return clean;
 }
 
 /**

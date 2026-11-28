@@ -27,6 +27,7 @@ import {
   OperationOffice
 } from '../../services/OperationOfficeService';
 import { Order, OrderStatus, ReassignmentReason, ReassignmentHistoryItem } from '../../types';
+import { normalizeUserRole } from '../../lib/rbac';
 import {
   Building2,
   MapPin,
@@ -59,7 +60,9 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
     orders,
     updateOrderStatus,
     reassignOrderRider,
-    autoReassignOrderRider
+    autoReassignOrderRider,
+    approveOutOfZoneRequest,
+    rejectOutOfZoneRequest
   } = useECommerce();
 
   const allZones = useMemo(() => getAllDeliveryZones(), []);
@@ -82,10 +85,17 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
   }, [currentUser, allZones, allOffices]);
 
   // Is user a global admin (can view/switch any zone)
-  const isGlobalAdmin =
-    currentUser?.primaryRole === 'super_admin' ||
-    currentUser?.primaryRole === 'admin' ||
-    (currentUser?.roles && (currentUser.roles.includes('super_admin') || currentUser.roles.includes('admin')));
+  const isGlobalAdmin = Boolean(
+    currentUser && (
+      normalizeUserRole(currentUser.primaryRole) === 'super_admin' ||
+      normalizeUserRole(currentUser.primaryRole) === 'divisional_admin' ||
+      normalizeUserRole(currentUser.primaryRole) === 'district_admin' ||
+      (currentUser.roles || []).some((r) => {
+        const nr = normalizeUserRole(r);
+        return nr === 'super_admin' || nr === 'divisional_admin' || nr === 'district_admin';
+      })
+    )
+  );
 
   // Selected Zone ID state
   const [selectedZoneId, setSelectedZoneId] = useState<string>(() => defaultOfficerZone.zone_id);
@@ -117,6 +127,9 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
   const [reassignCustomNotes, setReassignCustomNotes] = useState('');
 
   const [activeTimelineOrder, setActiveTimelineOrder] = useState<Order | null>(null);
+  const [oozRiderOverrides, setOozRiderOverrides] = useState<Record<string, string>>({});
+  const [oozNotes, setOozNotes] = useState<Record<string, string>>({});
+  const [oozFeedback, setOozFeedback] = useState<{ orderId: string; success: boolean; text: string } | null>(null);
 
   // Filter orders strictly belonging to this authorized zone:
   // An order belongs to this zone if Dealer Zone === currentZone OR Customer Zone === currentZone OR Shipping Upazila === currentZone.upazila_name
@@ -188,9 +201,8 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
     return (users || []).filter((u) => {
       const isRider =
         u.accountStatus === 'active' &&
-        (u.primaryRole === 'delivery_rider' ||
-          u.primaryRole === 'delivery_man' ||
-          (u.roles && (u.roles.includes('delivery_rider') || u.roles.includes('delivery_man'))));
+        (normalizeUserRole(u.primaryRole) === 'delivery_rider' ||
+          (u.roles || []).some((r) => normalizeUserRole(r) === 'delivery_rider'));
       if (!isRider) return false;
 
       // Rider in same upazila or district
@@ -199,6 +211,26 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
       return riderUpz === zoneUpz || Boolean(u.mandatoryAddress?.district && normalizeGeoText(u.mandatoryAddress.district) === normalizeGeoText(currentZone.district_name));
     });
   }, [users, currentZone]);
+
+  const allActiveRiders = useMemo(() => {
+    return (users || []).filter(
+      (u) =>
+        u.accountStatus === 'active' &&
+        (normalizeUserRole(u.primaryRole) === 'delivery_rider' ||
+          (u.roles || []).some((r) => normalizeUserRole(r) === 'delivery_rider'))
+    );
+  }, [users]);
+
+  const outOfZoneAttentionOrders = useMemo(() => {
+    return zoneOrders.filter((o) => {
+      const st = o.outOfZoneDeliveryRequest?.status;
+      return (
+        st === 'pending_officer_approval' ||
+        st === 'approved_pending_customer_consent' ||
+        st === 'pending_no_rider'
+      );
+    });
+  }, [zoneOrders]);
 
   const handleOpenReassignModal = (order: Order) => {
     setActiveReassignOrder(order);
@@ -244,10 +276,10 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
                   <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                     দায়িত্বপ্রাপ্ত জোন অপারেশন অফিস (Zone Operation Office)
                   </span>
-                  <h2 className="text-xl font-black text-white flex items-center gap-2">
+                  <h2 className="text-xl font-black text-white flex flex-wrap items-center gap-2">
                     <span>{currentOffice?.office_name || `${currentZone.upazila_name} জোন অপারেশন অফিস`}</span>
-                    <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-400/40">
-                      ID: {currentZone.zone_id}
+                    <span className="text-xs font-mono font-bold text-emerald-200 tabular-nums">
+                      · ID: {currentZone.zone_id}
                     </span>
                   </h2>
                 </div>
@@ -334,9 +366,145 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
 
         <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl space-y-1 shadow-xs">
           <span className="text-indigo-600 block font-semibold">জোন-টু-জোন</span>
-          <p className="text-2xl font-black text-indigo-600 font-mono">{zoneStats.zoneToZoneCount}</p>
+          <p className="text-2xl font-black text-indigo-600 font-mono tabular-nums">{zoneStats.zoneToZoneCount}</p>
           <span className="text-[10px] text-neutral-400">Zone to Zone</span>
         </div>
+      </div>
+
+      {/* 2B. Out-of-Zone Approval Queue & Rider Shortage Monitor */}
+      <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-3xl p-6 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-3">
+          <div>
+            <h3 className="font-bold text-neutral-900 dark:text-white text-base flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-amber-600" />
+              <span>আউট-অব-জোন রিকোয়েস্ট অনুমোদন ও রাইডার সংকট মনিটর</span>
+            </h3>
+            <p className="text-xs text-neutral-500 mt-0.5">
+              নিজস্ব জোনে রাইডার না থাকলে অন্য জোনের বিকল্প রাইডার অনুমোদন বা প্রত্যাখ্যান করুন (অতিরিক্ত চার্জ গ্রাহক সম্মতিসাপেক্ষ)।
+            </p>
+          </div>
+          <span className="text-xs font-mono tabular-nums font-bold text-amber-700 dark:text-amber-300">
+            অপেক্ষমাণ: {outOfZoneAttentionOrders.length} টি
+          </span>
+        </div>
+
+        {oozFeedback && (
+          <div
+            className={`p-3 rounded-xl text-xs font-semibold border ${
+              oozFeedback.success
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-200'
+                : 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/60 dark:border-rose-800 dark:text-rose-200'
+            }`}
+          >
+            অর্ডার #{oozFeedback.orderId}: {oozFeedback.text}
+          </div>
+        )}
+
+        {outOfZoneAttentionOrders.length === 0 ? (
+          <div className="p-5 text-center text-xs text-neutral-500 bg-neutral-50 dark:bg-neutral-800/40 rounded-2xl border border-neutral-200 dark:border-neutral-800">
+            এই জোনে বর্তমানে কোনো Out-of-Zone রাইডার অনুমোদন বা রাইডার সংকট অপেক্ষমাণ নেই।
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {outOfZoneAttentionOrders.map((order) => {
+              const req = order.outOfZoneDeliveryRequest!;
+              const overrideVal = oozRiderOverrides[order.id] ?? (req.candidateRiderId || '');
+              const noteVal = oozNotes[order.id] ?? '';
+
+              return (
+                <div
+                  key={order.id}
+                  className="p-4 bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 rounded-2xl space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-black text-neutral-900 dark:text-white text-sm">
+                          #{order.id}
+                        </span>
+                        <span className="text-neutral-500">·</span>
+                        <span className="font-semibold text-neutral-700 dark:text-neutral-300">
+                          {order.customerName} ({req.customerZoneName})
+                        </span>
+                      </div>
+                      <p className="text-amber-700 dark:text-amber-300 font-medium">
+                        কারণ: {req.sameZoneUnavailableReason}
+                      </p>
+                    </div>
+
+                    <div className="text-right font-mono tabular-nums space-y-0.5">
+                      <div className="text-neutral-600 dark:text-neutral-400">
+                        স্ট্যান্ডার্ড: <strong>৳{req.standardWithinZoneCharge}</strong>
+                      </div>
+                      <div className="text-indigo-700 dark:text-indigo-300 font-bold">
+                        Out-of-Zone: ৳{req.outOfZoneCharge} (+৳{req.additionalChargeAmount})
+                      </div>
+                    </div>
+                  </div>
+
+                  {req.status === 'approved_pending_customer_consent' ? (
+                    <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 rounded-xl text-indigo-800 dark:text-indigo-200 font-medium">
+                      অফিসার অনুমোদিত ({req.candidateRiderName}) — অতিরিক্ত ৳{req.additionalChargeAmount} চার্জের জন্য গ্রাহকের সম্মতি অপেক্ষমাণ।
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-center">
+                      <select
+                        value={overrideVal}
+                        onChange={(e) => setOozRiderOverrides((prev) => ({ ...prev, [order.id]: e.target.value }))}
+                        className="p-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-xl font-medium text-neutral-900 dark:text-white"
+                      >
+                        <option value="">-- বিকল্প রাইডার নির্বাচন করুন --</option>
+                        {req.candidateRiderId && (
+                          <option value={req.candidateRiderId}>
+                            প্রস্তাবিত: {req.candidateRiderName} ({req.candidateRiderZoneName}, {req.candidateRiderDistanceKm ?? '?'} km)
+                          </option>
+                        )}
+                        {allActiveRiders
+                          .filter((r) => r.id !== req.candidateRiderId)
+                          .map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.fullName || r.name} ({r.mandatoryAddress?.upazila || r.mandatoryAddress?.district || 'অন্য জোন'})
+                            </option>
+                          ))}
+                      </select>
+
+                      <input
+                        type="text"
+                        placeholder="অফিসার নোট / কারণ (ঐচ্ছিক)..."
+                        value={noteVal}
+                        onChange={(e) => setOozNotes((prev) => ({ ...prev, [order.id]: e.target.value }))}
+                        className="p-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white"
+                      />
+
+                      <div className="flex items-center gap-2 justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = approveOutOfZoneRequest(order.id, overrideVal || undefined, noteVal || undefined);
+                            setOozFeedback({ orderId: order.id, success: res.success, text: res.message });
+                          }}
+                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          অনুমোদন করুন
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = rejectOutOfZoneRequest(order.id, noteVal || 'অপারেশন অফিসার কর্তৃক প্রত্যাখ্যাত');
+                            setOozFeedback({ orderId: order.id, success: res.success, text: res.message });
+                          }}
+                          className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl transition cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          প্রত্যাখ্যান
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 3. Zone Orders Management Table */}
@@ -464,21 +632,28 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
                       </span>
                     </td>
 
-                    {/* Delivery Type Badge */}
+                    {/* Delivery Category & Type */}
                     <td className="p-3">
                       <span
-                        className={`inline-block px-2.5 py-1 rounded-full font-bold text-[10px] ${
-                          isWithinZone
-                            ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300'
-                            : 'bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300'
+                        className={`font-bold text-[11px] block ${
+                          isWithinZone && order.deliveryCategory !== 'OUT_OF_ZONE'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-indigo-700 dark:text-indigo-300'
                         }`}
                       >
-                        {isWithinZone ? 'একই জোন (Within Zone)' : 'জোন টু জোন (Zone to Zone)'}
+                        {order.deliveryCategory === 'OUT_OF_ZONE' || !isWithinZone
+                          ? 'Out-of-Zone'
+                          : 'Within-Zone'}
                       </span>
+                      {order.outOfZoneDeliveryRequest && (
+                        <span className="text-[10px] text-amber-700 dark:text-amber-300 block">
+                          {order.outOfZoneDeliveryRequest.status.replace(/_/g, ' ')}
+                        </span>
+                      )}
                     </td>
 
                     {/* Distance & Cost */}
-                    <td className="p-3 font-mono">
+                    <td className="p-3 font-mono tabular-nums">
                       <div className="font-bold text-neutral-900 dark:text-white">
                         ৳{order.shippingCharge}
                       </div>
@@ -764,6 +939,28 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
               )}
             </div>
 
+            {/* Routing & Assignment Audit Logs */}
+            {activeTimelineOrder.routingAuditLogs && activeTimelineOrder.routingAuditLogs.length > 0 && (
+              <div className="space-y-2 pt-2 border-t">
+                <h4 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  জোন রাউটিং ও লক অডিট লগ (Zone Routing Audit):
+                </h4>
+                <div className="space-y-2">
+                  {activeTimelineOrder.routingAuditLogs.map((entry) => (
+                    <div key={entry.id} className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl text-[11px] space-y-0.5">
+                      <div className="flex items-center justify-between font-bold text-emerald-900">
+                        <span>{entry.action.replace(/_/g, ' ')}</span>
+                        <span className="font-mono tabular-nums text-[10px] text-slate-500">{entry.timestamp}</span>
+                      </div>
+                      <div className="text-slate-700">{entry.details}</div>
+                      <div className="text-slate-500">অ্যাক্টর: {entry.actorName} ({entry.actorRole})</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Status Progression History */}
             <div className="space-y-2 pt-2 border-t">
               <h4 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
@@ -778,7 +975,7 @@ export const ZoneOrderFulfillmentBoard: React.FC = () => {
                       <span className="font-bold uppercase text-slate-900 mr-2">{sh.status}</span>
                       <span className="text-slate-600">{sh.notes}</span>
                     </div>
-                    <span className="font-mono text-[10px] text-slate-400 shrink-0 ml-2">{sh.timestamp}</span>
+                    <span className="font-mono tabular-nums text-[10px] text-slate-400 shrink-0 ml-2">{sh.timestamp}</span>
                   </div>
                 ))}
               </div>

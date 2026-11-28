@@ -6,25 +6,18 @@
 import { Language, UserRole } from '../types';
 
 export const roleLabels: Record<UserRole, { bn: string; en: string }> = {
-  founder: { bn: 'ফাউন্ডার ও নির্বাহী পরিচালক', en: 'Founder & Managing Director' },
+  managing_director: { bn: 'ম্যানেজিং ডিরেক্টর (MD)', en: 'Managing Director' },
   super_admin: { bn: 'সুপার এডমিন', en: 'Super Admin' },
-  admin: { bn: 'এডমিন', en: 'Admin' },
-  account_officer: { bn: 'একাউন্ট অফিসার', en: 'Account Officer' },
-  finance: { bn: 'ফিন্যান্স ও অ্যাকাউন্টস', en: 'Finance & Accounts' },
-  finance_officer: { bn: 'ফিন্যান্স ও অ্যাকাউন্টস অফিসার', en: 'Finance & Accounts Officer' },
-  hr: { bn: 'এইচআর', en: 'HR' },
+  divisional_admin: { bn: 'বিভাগীয় এডমিন', en: 'Divisional Admin' },
   district_admin: { bn: 'জেলা এডমিন', en: 'District Admin' },
-  operations_officer: { bn: 'অপারেশন অফিসার', en: 'Operation Officer' },
-  customer_networker: { bn: 'কাস্টমার ও নেটওয়ার্কার', en: 'Customer & Networker' },
+  upazila_admin: { bn: 'উপজেলা এডমিন / অপারেশনাল অফিসার', en: 'Upazila Admin / Operational Officer' },
+  hr_officer: { bn: 'এইচআর অফিসার', en: 'HR Officer' },
+  account_officer: { bn: 'অ্যাকাউন্ট অফিসার', en: 'Account Officer' },
+  customer_care: { bn: 'কাস্টমার কেয়ার অফিসার', en: 'Customer Care Officer' },
+  delivery_rider: { bn: 'ডেলিভারি রাইডার', en: 'Delivery Rider' },
+  seller: { bn: 'সেলার', en: 'Seller' },
   customer: { bn: 'কাস্টমার', en: 'Customer' },
-  network_member: { bn: 'নেটওয়ার্ক মেম্বার', en: 'Network Member' },
-  vendor_dealer_shop: { bn: 'ভেন্ডর / ডিলার / শপ', en: 'Vendor / Dealer / Shop' },
-  vendor: { bn: 'ভেন্ডর', en: 'Vendor' },
-  dealer: { bn: 'ডিলার', en: 'Dealer' },
-  operations_partner: { bn: 'অপারেশনস পার্টনার', en: 'Operations Partner' },
-  rider: { bn: 'রাইডার', en: 'Rider' },
-  delivery_rider: { bn: 'ডেলিভারি ম্যান', en: 'Delivery Man' },
-  delivery_man: { bn: 'ডেলিভারি ম্যান', en: 'Delivery Man' }
+  networker: { bn: 'নেটওয়ার্কার', en: 'Networker' }
 };
 
 export const translations = {

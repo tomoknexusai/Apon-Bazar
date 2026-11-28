@@ -229,7 +229,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({
 
   // Preview Customer ID (Auto-generated AponCN-XXXXXX format, read-only, non-mutating)
   const previewCustomerId = useMemo(() => {
-    return previewRoleUniqueId('customer_networker', allUsers);
+    return previewRoleUniqueId('customer', allUsers);
   }, [allUsers]);
 
   // URL Query param auto-referral and auto-placement code detection
@@ -699,7 +699,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({
     const existingDealer = allUsers?.find(
       (u) =>
         (u.email || '').toLowerCase() === normalizedEmail &&
-        (u.primaryRole === 'dealer' || (u.roles && u.roles.includes('dealer')))
+        (u.primaryRole === 'seller' || (u.roles && u.roles.includes('seller')))
     );
     if (existingDealer) {
       setError(
@@ -734,7 +734,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({
         mobileNumber: trimmedMobile,
         email: trimmedEmail,
         password: trimmedPassword,
-        role: 'dealer',
+        role: 'seller',
         shopName: trimmedShop,
         businessType: sellerCategory,
         tradeLicenseNumber: sellerTradeLicense.trim(),
@@ -750,9 +750,9 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({
         throw new Error('সেলার অ্যাকাউন্ট তৈরি করা সম্ভব হয়নি।');
       }
 
-      // Activate Dealer session
+      // Activate Seller session
       if (setActiveRole) {
-        setActiveRole('dealer');
+        setActiveRole('seller');
       }
 
       const dealerId = newSeller.permanentMemberId || newSeller.id;

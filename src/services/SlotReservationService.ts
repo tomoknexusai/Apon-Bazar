@@ -119,7 +119,7 @@ export class SlotReservationService {
       fullName: 'Company Master Account',
       mobile: '01700000000',
       email: 'master@aponbazar.com',
-      role: 'admin',
+      role: 'super_admin',
       joinDate: new Date().toISOString(),
       leftChildId: undefined,
       rightChildId: undefined,

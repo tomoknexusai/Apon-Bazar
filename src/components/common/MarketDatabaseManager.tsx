@@ -11,6 +11,7 @@
 
 import React, { useState, useMemo } from 'react';
 import { MarketItem, MarketType, UserRole } from '../../types';
+import { normalizeUserRole } from '../../lib/rbac';
 import { useBDLocalDatabase } from '../../context/BDLocalDatabaseContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -91,8 +92,12 @@ export const MarketDatabaseManager: React.FC<MarketDatabaseManagerProps> = ({
     clearMarketLogs
   } = useBDLocalDatabase();
 
-  const isAdmin = userRole === 'admin' || userRole === 'super_admin';
-  const isPartner = userRole === 'operations_partner';
+  const normalizedRole = normalizeUserRole(userRole);
+  const isAdmin =
+    normalizedRole === 'super_admin' ||
+    normalizedRole === 'divisional_admin' ||
+    normalizedRole === 'district_admin';
+  const isPartner = normalizedRole === 'upazila_admin';
   const canManage = isAdmin || isPartner;
 
   // Search & Filter state
@@ -271,6 +276,12 @@ export const MarketDatabaseManager: React.FC<MarketDatabaseManagerProps> = ({
         type: 'info'
       });
     } else {
+      const addedByRole: MarketItem['addedByRole'] =
+        normalizedRole === 'super_admin' ||
+        normalizedRole === 'divisional_admin' ||
+        normalizedRole === 'district_admin'
+          ? normalizedRole
+          : 'upazila_admin';
       addMarket(
         {
           nameBn: formNameBn.trim(),
@@ -283,7 +294,7 @@ export const MarketDatabaseManager: React.FC<MarketDatabaseManagerProps> = ({
           ward: formWard,
           googleMapsUrl: formGoogleMapsUrl.trim(),
           status: formStatus,
-          addedByRole: isAdmin ? 'admin' : 'operations_partner',
+          addedByRole,
           addedByUserId: currentUserId,
           addedByUserName: currentUserName
         },
@@ -490,7 +501,7 @@ export const MarketDatabaseManager: React.FC<MarketDatabaseManagerProps> = ({
             <History className="w-4 h-4 text-purple-600 dark:text-purple-400" />
             <span>{isBn ? 'অডিট লগ' : 'Audit Logs'}</span>
             {marketLogs.length > 0 && (
-              <span className="bg-purple-600 text-white text-[9px] px-1.5 py-0.2 rounded-full font-bold ml-0.5">
+              <span className="bg-purple-600 text-white text-[9px] px-1.5 py-0.5 rounded-md font-bold tabular-nums ml-0.5">
                 {marketLogs.length}
               </span>
             )}
